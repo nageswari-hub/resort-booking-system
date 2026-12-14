@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { DashboardShell } from '../components/DashboardShell';
 import { AmenitiesSelector, getAmenityIcon } from '../components/AmenitiesSelector';
+import { ManagerSidebar, SidebarItem } from '../components/ManagerSidebar';
 import { KpiCard } from '../components/KpiCard';
 import { StatusBadge } from '../components/StatusBadge';
 import { apiRequest } from '../lib/api';
@@ -50,6 +51,17 @@ export function ManagerDashboard() {
   const [data, setData] = useState<ManagerResponse | null>(null);
   const [selectedResortId, setSelectedResortId] = useState('');
   const [loading, setLoading] = useState(true);
+  const [activeNavId, setActiveNavId] = useState('dashboard');
+
+  const handleSidebarSelect = (item: SidebarItem) => {
+    setActiveNavId(item.id);
+    if (item.targetId) {
+      const el = document.getElementById(item.targetId);
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+    }
+  };
 
   // Pricing rule form
   const [ruleTitle, setRuleTitle] = useState('');
@@ -439,6 +451,9 @@ export function ManagerDashboard() {
         )
       }
     >
+      <div id="manager-top" className="flex flex-col gap-6 lg:flex-row lg:items-start">
+        <ManagerSidebar activeItemId={activeNavId} onSelectItem={handleSidebarSelect} />
+        <div className="min-w-0 flex-1 w-full">
       {loading && !data ? (
         <div className="h-64 animate-pulse rounded-3xl bg-stone-200/70" />
       ) : (
@@ -552,7 +567,7 @@ export function ManagerDashboard() {
           {/* Inventory & Pricing Rules Management */}
           <div className="mt-8 grid gap-6 lg:grid-cols-12">
             {/* Room Categories & Units */}
-            <div className="rounded-3xl border border-stone-200 bg-white p-6 shadow-xs lg:col-span-6">
+            <div id="room-categories" className="rounded-3xl border border-stone-200 bg-white p-6 shadow-xs lg:col-span-6">
               <div className="flex items-center justify-between">
                 <h2 className="font-serif-display text-xl font-bold text-[#0F2926]">
                   Room Categories & Base Rates
@@ -664,7 +679,7 @@ export function ManagerDashboard() {
                 </div>
               </form>
 
-              <form onSubmit={handleCreateRoomCategory} className="mt-6 border-t border-stone-200 pt-4 space-y-3">
+              <form id="add-room-category" onSubmit={handleCreateRoomCategory} className="mt-6 border-t border-stone-200 pt-4 space-y-3">
                 <div className="flex items-center justify-between">
                   <p className="text-xs font-semibold uppercase tracking-wider text-stone-500">
                     Create Room Category
@@ -807,7 +822,7 @@ export function ManagerDashboard() {
             </div>
 
             {/* Seasonal Pricing Rules */}
-            <div className="rounded-3xl border border-stone-200 bg-white p-6 shadow-xs lg:col-span-6">
+            <div id="pricing-rules" className="rounded-3xl border border-stone-200 bg-white p-6 shadow-xs lg:col-span-6">
               <div className="flex items-center justify-between">
                 <h2 className="font-serif-display text-xl font-bold text-[#0F2926]">
                   Dynamic Seasonal Pricing Rules
@@ -902,6 +917,8 @@ export function ManagerDashboard() {
           </div>
         </>
       )}
+        </div>
+      </div>
 
       {editingRoomType && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
