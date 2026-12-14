@@ -52,6 +52,17 @@ export function AdminDashboard() {
   const [data, setData] = useState<AdminOverviewResponse | null>(null);
   const [tab, setTab] = useState<'resorts' | 'users' | 'ledger' | 'audit'>('resorts');
   const [loading, setLoading] = useState(true);
+  const [pendingResortStatus, setPendingResortStatus] = useState<{
+    id: string;
+    name: string;
+    currentStatus: Resort['status'];
+    requestedStatus: Resort['status'];
+  } | null>(null);
+  const [updatingResortStatus, setUpdatingResortStatus] = useState(false);
+  const [resortStatusFeedback, setResortStatusFeedback] = useState<{
+    type: 'success' | 'error';
+    message: string;
+  } | null>(null);
 
   // Onboard Resort Form
   const [name, setName] = useState('');
@@ -88,12 +99,29 @@ export function AdminDashboard() {
     await loadOverview();
   };
 
-  const handleResortStatus = async (id: string, status: Resort['status']) => {
-    await apiRequest(`/admin/resorts/${id}/status`, {
-      method: 'PATCH',
-      body: JSON.stringify({ status }),
-    });
-    await loadOverview();
+  const handleResortStatus = async () => {
+    if (!pendingResortStatus || updatingResortStatus) return;
+    setUpdatingResortStatus(true);
+    setResortStatusFeedback(null);
+    try {
+      await apiRequest(`/admin/resorts/${pendingResortStatus.id}/status`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status: pendingResortStatus.requestedStatus }),
+      });
+      setPendingResortStatus(null);
+      setResortStatusFeedback({
+        type: 'success',
+        message: `${pendingResortStatus.name} status updated to ${pendingResortStatus.requestedStatus}.`,
+      });
+      await loadOverview();
+    } catch (error) {
+      setResortStatusFeedback({
+        type: 'error',
+        message: error instanceof Error ? error.message : 'Unable to update resort status.',
+      });
+    } finally {
+      setUpdatingResortStatus(false);
+    }
   };
 
   const handleRoleUpdate = async (
@@ -127,6 +155,18 @@ export function AdminDashboard() {
       ) : (
         data && (
           <>
+            {resortStatusFeedback && (
+              <div
+                role={resortStatusFeedback.type === 'error' ? 'alert' : 'status'}
+                className={`mb-4 rounded-xl border px-4 py-3 text-sm ${
+                  resortStatusFeedback.type === 'error'
+                    ? 'border-red-200 bg-red-50 text-red-800'
+                    : 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                }`}
+              >
+                {resortStatusFeedback.message}
+              </div>
+            )}
             <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
               <KpiCard
                 label="Portfolio Properties"
@@ -208,9 +248,18 @@ export function AdminDashboard() {
 
                       <select
                         value={r.status}
-                        onChange={(e) =>
-                          handleResortStatus(r._id, e.target.value as Resort['status'])
-                        }
+                        onChange={(e) => {
+                          const requestedStatus = e.target.value as Resort['status'];
+                          if (requestedStatus !== r.status) {
+                            setResortStatusFeedback(null);
+                            setPendingResortStatus({
+                              id: r._id,
+                              name: r.name,
+                              currentStatus: r.status,
+                              requestedStatus,
+                            });
+                          }
+                        }}
                         className="rounded-full border border-stone-300 bg-[#FAF8F5] px-3 py-1.5 text-xs font-semibold text-[#0F2926]"
                       >
                         <option value="active">Active</option>
@@ -426,6 +475,43 @@ export function AdminDashboard() {
                     ))}
                   </div>
                 </div>
+              </div>
+            )}
+            {pendingResortStatus && (
+              <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+                <section
+                  role="dialog"
+                  aria-modal="true"
+                  aria-labelledby="resort-status-dialog-title"
+                  className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl"
+                >
+                  <h2 id="resort-status-dialog-title" className="font-serif-display text-xl font-bold text-[#0F2926]">
+                    Confirm resort status change
+                  </h2>
+                  <p className="mt-3 text-sm text-stone-700">
+                    Change <strong>{pendingResortStatus.name}</strong> from{' '}
+                    <strong className="capitalize">{pendingResortStatus.currentStatus}</strong> to{' '}
+                    <strong className="capitalize">{pendingResortStatus.requestedStatus}</strong>?
+                  </p>
+                  <div className="mt-6 flex justify-end gap-3">
+                    <button
+                      type="button"
+                      disabled={updatingResortStatus}
+                      onClick={() => setPendingResortStatus(null)}
+                      className="rounded-full border border-stone-300 px-4 py-2 text-sm font-semibold text-stone-700 disabled:opacity-50"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      disabled={updatingResortStatus}
+                      onClick={handleResortStatus}
+                      className="rounded-full bg-[#0F2926] px-4 py-2 text-sm font-semibold text-white disabled:cursor-wait disabled:opacity-60"
+                    >
+                      {updatingResortStatus ? 'Updating…' : 'Confirm'}
+                    </button>
+                  </div>
+                </section>
               </div>
             )}
           </>
