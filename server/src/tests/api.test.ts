@@ -195,7 +195,6 @@ describe('Resort Booking Platform API', () => {
     );
   });
 
-<<<<<<< HEAD
   it('creates a room category and enforces validation, duplicates, auth, and resort ownership', async () => {
     const analyticsRes = await request(app)
       .get('/api/manager/analytics')
@@ -290,7 +289,6 @@ describe('Resort Booking Platform API', () => {
         maxGuests: 4,
       });
     expect(dupRes.status).toBe(409);
-=======
   describe('Staff Dashboard Booking Filters', () => {
     it('filters bookings by search query (booking code)', async () => {
       const res = await request(app)
@@ -397,6 +395,6 @@ describe('Resort Booking Platform API', () => {
       expect(res.status).toBe(200);
       expect(res.body.activeResortId).toBe(zermatt._id);
     });
->>>>>>> 9d4ced305d9ffac6f73193ffdf4fd0e7bffde93c
+>>>>>9d4ced305d9ffac6f73193ffdf4fd0e7bffde93c
   });
 });
