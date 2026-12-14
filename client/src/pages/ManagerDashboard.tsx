@@ -57,6 +57,19 @@ export function ManagerDashboard() {
   const [newRoomTypeId, setNewRoomTypeId] = useState('');
   const [newRoomFloor, setNewRoomFloor] = useState('2');
 
+  // Create room category form
+  const [catName, setCatName] = useState('');
+  const [catType, setCatType] = useState<'suite' | 'villa' | 'cabana' | 'penthouse'>('suite');
+  const [catDescription, setCatDescription] = useState('');
+  const [catMaxGuests, setCatMaxGuests] = useState('2');
+  const [catBasePrice, setCatBasePrice] = useState('250');
+  const [catAmenities, setCatAmenities] = useState('');
+  const [catImageUrl, setCatImageUrl] = useState('');
+  const [catActive, setCatActive] = useState(true);
+  const [catSubmitting, setCatSubmitting] = useState(false);
+  const [catError, setCatError] = useState('');
+  const [catSuccess, setCatSuccess] = useState('');
+
   const loadAnalytics = async (resortId = selectedResortId) => {
     setLoading(true);
     try {
@@ -96,6 +109,85 @@ export function ManagerDashboard() {
     });
     setRuleTitle('');
     await loadAnalytics(selectedResortId);
+  };
+
+  const handleCreateRoomCategory = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setCatError('');
+    setCatSuccess('');
+
+    const targetResort = selectedResortId || data?.resorts[0]?._id;
+    if (!targetResort) {
+      setCatError('Please select a resort first.');
+      return;
+    }
+
+    const trimmedName = catName.trim();
+    const trimmedDesc = catDescription.trim();
+    const parsedPrice = Number(catBasePrice);
+    const parsedGuests = Number(catMaxGuests);
+
+    if (trimmedName.length < 2) {
+      setCatError('Category name must be at least 2 characters.');
+      return;
+    }
+    if (trimmedDesc.length < 10) {
+      setCatError('Description must be at least 10 characters.');
+      return;
+    }
+    if (!Number.isFinite(parsedPrice) || parsedPrice < 50) {
+      setCatError('Base price per night must be at least $50.');
+      return;
+    }
+    if (!Number.isInteger(parsedGuests) || parsedGuests < 1 || parsedGuests > 12) {
+      setCatError('Maximum guest capacity must be a whole number between 1 and 12.');
+      return;
+    }
+    if (catImageUrl.trim()) {
+      try {
+        new URL(catImageUrl.trim());
+      } catch {
+        setCatError('Please enter a valid image URL.');
+        return;
+      }
+    }
+
+    const amenitiesList = catAmenities
+      .split(',')
+      .map((item) => item.trim())
+      .filter(Boolean);
+
+    setCatSubmitting(true);
+    try {
+      await apiRequest('/manager/room-types', {
+        method: 'POST',
+        body: JSON.stringify({
+          resortId: targetResort,
+          name: trimmedName,
+          category: catType,
+          description: trimmedDesc,
+          maxGuests: parsedGuests,
+          basePrice: parsedPrice,
+          amenities: amenitiesList,
+          imageUrl: catImageUrl.trim() || undefined,
+          active: catActive,
+        }),
+      });
+      setCatName('');
+      setCatType('suite');
+      setCatDescription('');
+      setCatMaxGuests('2');
+      setCatBasePrice('250');
+      setCatAmenities('');
+      setCatImageUrl('');
+      setCatActive(true);
+      setCatSuccess(`Room category "${trimmedName}" created.`);
+      await loadAnalytics(selectedResortId);
+    } catch (err) {
+      setCatError(err instanceof Error ? err.message : 'Failed to create room category.');
+    } finally {
+      setCatSubmitting(false);
+    }
   };
 
   const handleToggleRule = async (id: string) => {
@@ -288,7 +380,14 @@ export function ManagerDashboard() {
                     className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-stone-200 bg-[#FAF8F5] p-3.5"
                   >
                     <div>
-                      <p className="text-sm font-bold text-[#0F2926]">{rt.name}</p>
+                      <div className="flex items-center gap-2">
+                        <p className="text-sm font-bold text-[#0F2926]">{rt.name}</p>
+                        {rt.active === false && (
+                          <span className="rounded-full bg-stone-200 px-2 py-0.5 text-[10px] font-semibold text-stone-600">
+                            Inactive
+                          </span>
+                        )}
+                      </div>
                       <p className="text-xs text-stone-500">
                         {rt.category} • Max {rt.maxGuests} guests
                       </p>
@@ -354,6 +453,122 @@ export function ManagerDashboard() {
                     </button>
                   </div>
                 </div>
+              </form>
+
+              <form onSubmit={handleCreateRoomCategory} className="mt-6 border-t border-stone-200 pt-4 space-y-3">
+                <div className="flex items-center justify-between">
+                  <p className="text-xs font-semibold uppercase tracking-wider text-stone-500">
+                    Create Room Category
+                  </p>
+                  <label className="inline-flex items-center gap-1.5 text-xs font-medium text-stone-600 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={catActive}
+                      onChange={(e) => setCatActive(e.target.checked)}
+                      className="rounded border-stone-300 text-[#0F2926] focus:ring-[#0F2926]"
+                    />
+                    Active
+                  </label>
+                </div>
+
+                {catError && (
+                  <div className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+                    {catError}
+                  </div>
+                )}
+                {catSuccess && (
+                  <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-700">
+                    {catSuccess}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <input
+                    type="text"
+                    required
+                    value={catName}
+                    onChange={(e) => setCatName(e.target.value)}
+                    placeholder="Category name (e.g. Oceanfront Suite)"
+                    className="rounded-xl border border-stone-300 px-3 py-2 text-xs"
+                  />
+                  <select
+                    value={catType}
+                    onChange={(e) =>
+                      setCatType(e.target.value as 'suite' | 'villa' | 'cabana' | 'penthouse')
+                    }
+                    className="rounded-xl border border-stone-300 px-2.5 py-2 text-xs"
+                  >
+                    <option value="suite">Suite</option>
+                    <option value="villa">Villa</option>
+                    <option value="cabana">Cabana</option>
+                    <option value="penthouse">Penthouse</option>
+                  </select>
+                </div>
+
+                <textarea
+                  required
+                  rows={2}
+                  value={catDescription}
+                  onChange={(e) => setCatDescription(e.target.value)}
+                  placeholder="Description (min 10 characters)"
+                  className="w-full rounded-xl border border-stone-300 px-3 py-2 text-xs"
+                />
+
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-[10px] font-semibold uppercase text-stone-500">
+                      Max Guests (1-12)
+                    </label>
+                    <input
+                      type="number"
+                      required
+                      min={1}
+                      max={12}
+                      value={catMaxGuests}
+                      onChange={(e) => setCatMaxGuests(e.target.value)}
+                      className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-semibold uppercase text-stone-500">
+                      Base Price / Night ($)
+                    </label>
+                    <input
+                      type="number"
+                      required
+                      min={50}
+                      step="1"
+                      value={catBasePrice}
+                      onChange={(e) => setCatBasePrice(e.target.value)}
+                      className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2 text-xs"
+                    />
+                  </div>
+                </div>
+
+                <input
+                  type="text"
+                  value={catAmenities}
+                  onChange={(e) => setCatAmenities(e.target.value)}
+                  placeholder="Amenities (comma-separated, e.g. Ocean View, Plunge Pool)"
+                  className="w-full rounded-xl border border-stone-300 px-3 py-2 text-xs"
+                />
+
+                <input
+                  type="url"
+                  value={catImageUrl}
+                  onChange={(e) => setCatImageUrl(e.target.value)}
+                  placeholder="Image URL (optional)"
+                  className="w-full rounded-xl border border-stone-300 px-3 py-2 text-xs"
+                />
+
+                <button
+                  type="submit"
+                  disabled={catSubmitting}
+                  className="w-full inline-flex items-center justify-center gap-1.5 rounded-full bg-[#0F2926] py-2 text-xs font-semibold text-white hover:bg-[#173D38] disabled:opacity-50 cursor-pointer"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  {catSubmitting ? 'Creating Category...' : 'Create Room Category'}
+                </button>
               </form>
             </div>
 

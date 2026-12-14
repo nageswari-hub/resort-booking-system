@@ -52,6 +52,7 @@ export interface RoomType {
   bedConfig: string;
   amenities: string[];
   images: string[];
+  active?: boolean;
   availableCount?: number | null;
   meetsGuestCount?: boolean;
   pricingPreview?: PricingBreakdown | null;
