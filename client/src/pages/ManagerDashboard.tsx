@@ -3,11 +3,14 @@ import {
   BarChart3,
   BedDouble,
   DollarSign,
+  Image as ImageIcon,
   Pencil,
   Percent,
   Plus,
   Sparkles,
   Tag,
+  Trash2,
+  Upload,
   X,
 } from 'lucide-react';
 import { DashboardShell } from '../components/DashboardShell';
@@ -67,6 +70,7 @@ export function ManagerDashboard() {
   const [catBasePrice, setCatBasePrice] = useState('250');
   const [catAmenities, setCatAmenities] = useState('');
   const [catImageUrl, setCatImageUrl] = useState('');
+  const [catImageFile, setCatImageFile] = useState<{ mimeType: string; dataBase64: string; preview: string } | null>(null);
   const [catActive, setCatActive] = useState(true);
   const [catSubmitting, setCatSubmitting] = useState(false);
   const [catError, setCatError] = useState('');
@@ -84,6 +88,7 @@ export function ManagerDashboard() {
   const [editActive, setEditActive] = useState(true);
   const [editSubmitting, setEditSubmitting] = useState(false);
   const [editError, setEditError] = useState('');
+  const [editImageLoading, setEditImageLoading] = useState(false);
 
   const loadAnalytics = async (resortId = selectedResortId) => {
     setLoading(true);
@@ -174,7 +179,7 @@ export function ManagerDashboard() {
 
     setCatSubmitting(true);
     try {
-      await apiRequest('/manager/room-types', {
+      const created = await apiRequest<{ roomType: RoomType }>('/manager/room-types', {
         method: 'POST',
         body: JSON.stringify({
           resortId: targetResort,
@@ -188,6 +193,15 @@ export function ManagerDashboard() {
           active: catActive,
         }),
       });
+      if (catImageFile) {
+        await apiRequest(`/manager/room-types/${created.roomType._id}/image`, {
+          method: 'POST',
+          body: JSON.stringify({
+            mimeType: catImageFile.mimeType,
+            dataBase64: catImageFile.dataBase64,
+          }),
+        });
+      }
       setCatName('');
       setCatType('suite');
       setCatDescription('');
@@ -195,6 +209,7 @@ export function ManagerDashboard() {
       setCatBasePrice('250');
       setCatAmenities('');
       setCatImageUrl('');
+      setCatImageFile(null);
       setCatActive(true);
       setCatSuccess(`Room category "${trimmedName}" created.`);
       await loadAnalytics(selectedResortId);
@@ -202,6 +217,85 @@ export function ManagerDashboard() {
       setCatError(err instanceof Error ? err.message : 'Failed to create room category.');
     } finally {
       setCatSubmitting(false);
+    }
+  };
+
+  const readValidatedImageFile = (file: File): Promise<{ mimeType: string; dataBase64: string; preview: string }> => {
+    return new Promise((resolve, reject) => {
+      const allowed = ['image/jpeg', 'image/png', 'image/webp'];
+      if (!allowed.includes(file.type)) {
+        reject(new Error('Invalid file type. Please upload a JPEG, PNG, or WebP image.'));
+        return;
+      }
+      if (file.size > 5 * 1024 * 1024) {
+        reject(new Error('Image size must be 5MB or less.'));
+        return;
+      }
+      const reader = new FileReader();
+      reader.onload = () => {
+        const result = reader.result as string;
+        resolve({ mimeType: file.type, dataBase64: result, preview: result });
+      };
+      reader.onerror = () => reject(new Error('Failed to read image file.'));
+      reader.readAsDataURL(file);
+    });
+  };
+
+  const handleCreateImageSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setCatError('');
+    try {
+      const parsed = await readValidatedImageFile(file);
+      setCatImageFile(parsed);
+    } catch (err) {
+      setCatError(err instanceof Error ? err.message : 'Invalid image file.');
+    }
+  };
+
+  const handleEditImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file || !editingRoomType) return;
+    setEditError('');
+    setEditImageLoading(true);
+    try {
+      const parsed = await readValidatedImageFile(file);
+      const res = await apiRequest<{ roomType: RoomType; imageUrl: string }>(
+        `/manager/room-types/${editingRoomType._id}/image`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            mimeType: parsed.mimeType,
+            dataBase64: parsed.dataBase64,
+          }),
+        }
+      );
+      setEditingRoomType(res.roomType);
+      setEditImageUrl(res.imageUrl);
+      await loadAnalytics(selectedResortId);
+    } catch (err) {
+      setEditError(err instanceof Error ? err.message : 'Failed to upload image.');
+    } finally {
+      setEditImageLoading(false);
+    }
+  };
+
+  const handleRemoveEditImage = async () => {
+    if (!editingRoomType) return;
+    setEditError('');
+    setEditImageLoading(true);
+    try {
+      const res = await apiRequest<{ roomType: RoomType }>(
+        `/manager/room-types/${editingRoomType._id}/image`,
+        { method: 'DELETE' }
+      );
+      setEditingRoomType(res.roomType);
+      setEditImageUrl('');
+      await loadAnalytics(selectedResortId);
+    } catch (err) {
+      setEditError(err instanceof Error ? err.message : 'Failed to remove image.');
+    } finally {
+      setEditImageLoading(false);
     }
   };
 
@@ -477,18 +571,31 @@ export function ManagerDashboard() {
                     key={rt._id}
                     className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-stone-200 bg-[#FAF8F5] p-3.5"
                   >
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <p className="text-sm font-bold text-[#0F2926]">{rt.name}</p>
-                        {rt.active === false && (
-                          <span className="rounded-full bg-stone-200 px-2 py-0.5 text-[10px] font-semibold text-stone-600">
-                            Inactive
-                          </span>
-                        )}
+                    <div className="flex items-center gap-3">
+                      {rt.images?.[0] ? (
+                        <img
+                          src={rt.images[0]}
+                          alt={rt.name}
+                          className="h-12 w-16 rounded-xl object-cover border border-stone-200 shrink-0"
+                        />
+                      ) : (
+                        <div className="flex h-12 w-16 items-center justify-center rounded-xl border border-stone-200 bg-stone-100 text-stone-400 shrink-0">
+                          <ImageIcon className="h-5 w-5" />
+                        </div>
+                      )}
+                      <div>
+                        <div className="flex items-center gap-2">
+                          <p className="text-sm font-bold text-[#0F2926]">{rt.name}</p>
+                          {rt.active === false && (
+                            <span className="rounded-full bg-stone-200 px-2 py-0.5 text-[10px] font-semibold text-stone-600">
+                              Inactive
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs text-stone-500">
+                          {rt.category} • Max {rt.maxGuests} guests
+                        </p>
                       </div>
-                      <p className="text-xs text-stone-500">
-                        {rt.category} • Max {rt.maxGuests} guests
-                      </p>
                     </div>
                     <div className="flex items-center gap-2">
                       <button
@@ -660,13 +767,44 @@ export function ManagerDashboard() {
                   className="w-full rounded-xl border border-stone-300 px-3 py-2 text-xs"
                 />
 
-                <input
-                  type="url"
-                  value={catImageUrl}
-                  onChange={(e) => setCatImageUrl(e.target.value)}
-                  placeholder="Image URL (optional)"
-                  className="w-full rounded-xl border border-stone-300 px-3 py-2 text-xs"
-                />
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label className="inline-flex items-center gap-1.5 rounded-xl border border-stone-300 bg-[#FAF8F5] px-3 py-2 text-xs font-medium text-[#0F2926] hover:bg-stone-100 cursor-pointer">
+                      <Upload className="h-3.5 w-3.5" />
+                      Upload Image
+                      <input
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp"
+                        onChange={handleCreateImageSelect}
+                        className="hidden"
+                      />
+                    </label>
+                    <input
+                      type="url"
+                      value={catImageUrl}
+                      onChange={(e) => setCatImageUrl(e.target.value)}
+                      placeholder="Or paste Image URL (optional)"
+                      className="flex-1 rounded-xl border border-stone-300 px-3 py-2 text-xs"
+                    />
+                  </div>
+                  {catImageFile && (
+                    <div className="flex items-center gap-3 rounded-xl border border-stone-200 bg-[#FAF8F5] p-2">
+                      <img
+                        src={catImageFile.preview}
+                        alt="Preview"
+                        className="h-12 w-16 rounded-lg object-cover"
+                      />
+                      <span className="flex-1 text-xs text-stone-600">Image ready to upload</span>
+                      <button
+                        type="button"
+                        onClick={() => setCatImageFile(null)}
+                        className="rounded-full p-1 text-stone-500 hover:bg-stone-200 cursor-pointer"
+                      >
+                        <X className="h-4 w-4" />
+                      </button>
+                    </div>
+                  )}
+                </div>
 
                 <button
                   type="submit"
@@ -889,14 +1027,45 @@ export function ManagerDashboard() {
 
               <div>
                 <label className="block text-[10px] font-semibold uppercase text-stone-500">
-                  Image URL
+                  Category Image
                 </label>
-                <input
-                  type="url"
-                  value={editImageUrl}
-                  onChange={(e) => setEditImageUrl(e.target.value)}
-                  className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2 text-xs"
-                />
+                <div className="mt-1 flex flex-wrap items-center gap-3 rounded-2xl border border-stone-200 bg-[#FAF8F5] p-3">
+                  {editImageUrl ? (
+                    <img
+                      src={editImageUrl}
+                      alt={editName}
+                      className="h-16 w-24 rounded-xl object-cover border border-stone-200"
+                    />
+                  ) : (
+                    <div className="flex h-16 w-24 items-center justify-center rounded-xl border border-stone-200 bg-stone-100 text-stone-400">
+                      <ImageIcon className="h-6 w-6" />
+                    </div>
+                  )}
+                  <div className="flex flex-1 flex-wrap items-center gap-2">
+                    <label className="inline-flex items-center gap-1.5 rounded-full border border-stone-300 bg-white px-3 py-1.5 text-xs font-semibold text-[#0F2926] hover:bg-stone-100 cursor-pointer">
+                      <Upload className="h-3.5 w-3.5" />
+                      {editImageLoading ? 'Uploading...' : editImageUrl ? 'Replace Image' : 'Upload Image'}
+                      <input
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp"
+                        disabled={editImageLoading}
+                        onChange={handleEditImageUpload}
+                        className="hidden"
+                      />
+                    </label>
+                    {editImageUrl && (
+                      <button
+                        type="button"
+                        disabled={editImageLoading}
+                        onClick={handleRemoveEditImage}
+                        className="inline-flex items-center gap-1 rounded-full border border-red-200 bg-red-50 px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-100 disabled:opacity-50 cursor-pointer"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        Remove
+                      </button>
+                    )}
+                  </div>
+                </div>
               </div>
 
               <label className="inline-flex items-center gap-2 text-xs font-medium text-stone-700 cursor-pointer">
