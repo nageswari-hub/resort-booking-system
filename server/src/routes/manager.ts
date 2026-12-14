@@ -1,4 +1,7 @@
 import { Router } from 'express';
+import fs from 'fs/promises';
+import path from 'path';
+import crypto from 'crypto';
 import { z } from 'zod';
 import { Resort } from '../models/Resort.js';
 import { RoomType } from '../models/RoomType.js';
@@ -224,6 +227,111 @@ router.patch(
     });
 
     res.json({ roomType });
+  })
+);
+
+const ALLOWED_IMAGE_MIME: Record<string, string> = {
+  'image/jpeg': 'jpg',
+  'image/png': 'png',
+  'image/webp': 'webp',
+};
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024; // 5MB
+const UPLOADS_DIR = path.resolve(process.cwd(), 'uploads', 'room-categories');
+
+const uploadImageSchema = z.object({
+  mimeType: z.string().min(1),
+  dataBase64: z.string().min(1),
+});
+
+async function removeLocalImageIfOwned(imageUrl?: string) {
+  if (!imageUrl || !imageUrl.startsWith('/uploads/room-categories/')) return;
+  const fileName = path.basename(imageUrl);
+  const filePath = path.join(UPLOADS_DIR, fileName);
+  try {
+    await fs.unlink(filePath);
+  } catch {
+    // Ignore if file already missing
+  }
+}
+
+router.post(
+  '/room-types/:id/image',
+  validateBody(uploadImageSchema),
+  asyncHandler(async (req, res) => {
+    const existing = await RoomType.findById(req.params.id);
+    if (!existing) throw new AppError(404, 'Room category not found.');
+
+    const isAdmin = req.user?.role === 'admin';
+    if (!isAdmin) {
+      if (!req.user?.assignedResortId || existing.resortId.toString() !== req.user.assignedResortId) {
+        throw new AppError(403, 'You can only manage images for your assigned resort');
+      }
+    }
+
+    const ext = ALLOWED_IMAGE_MIME[req.body.mimeType];
+    if (!ext) {
+      throw new AppError(400, 'Invalid image type. Allowed types: JPEG, PNG, WebP.');
+    }
+
+    const rawBase64 = req.body.dataBase64.replace(/^data:image\/[a-zA-Z0-9+.-]+;base64,/, '');
+    const buffer = Buffer.from(rawBase64, 'base64');
+    if (!buffer.length || buffer.length > MAX_IMAGE_BYTES) {
+      throw new AppError(400, 'Image size must be between 1 byte and 5MB.');
+    }
+
+    await fs.mkdir(UPLOADS_DIR, { recursive: true });
+    const fileName = `${crypto.randomUUID()}.${ext}`;
+    await fs.writeFile(path.join(UPLOADS_DIR, fileName), buffer);
+
+    for (const oldImg of existing.images || []) {
+      await removeLocalImageIfOwned(oldImg);
+    }
+
+    const imageUrl = `/uploads/room-categories/${fileName}`;
+    existing.images = [imageUrl];
+    await existing.save();
+
+    await recordAudit({
+      req,
+      action: 'ROOM_TYPE_IMAGE_UPDATED',
+      entityType: 'RoomType',
+      entityId: existing._id.toString(),
+      details: `Updated image for ${existing.name}`,
+    });
+
+    res.json({ roomType: existing, imageUrl });
+  })
+);
+
+router.delete(
+  '/room-types/:id/image',
+  asyncHandler(async (req, res) => {
+    const existing = await RoomType.findById(req.params.id);
+    if (!existing) throw new AppError(404, 'Room category not found.');
+
+    const isAdmin = req.user?.role === 'admin';
+    if (!isAdmin) {
+      if (!req.user?.assignedResortId || existing.resortId.toString() !== req.user.assignedResortId) {
+        throw new AppError(403, 'You can only manage images for your assigned resort');
+      }
+    }
+
+    for (const oldImg of existing.images || []) {
+      await removeLocalImageIfOwned(oldImg);
+    }
+
+    existing.images = [];
+    await existing.save();
+
+    await recordAudit({
+      req,
+      action: 'ROOM_TYPE_IMAGE_REMOVED',
+      entityType: 'RoomType',
+      entityId: existing._id.toString(),
+      details: `Removed image for ${existing.name}`,
+    });
+
+    res.json({ roomType: existing });
   })
 );
 
