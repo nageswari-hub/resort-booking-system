@@ -125,6 +125,7 @@ export interface ServiceRequestItem {
   bookingId?: { _id: string; bookingCode: string };
   roomId?: { _id: string; roomNumber: string };
   guestId?: { _id: string; fullName: string; email: string };
+  assignedTo?: { _id: string; fullName: string; email: string } | null;
   category: 'housekeeping' | 'concierge' | 'dining' | 'spa' | 'maintenance';
   title: string;
   notes: string;

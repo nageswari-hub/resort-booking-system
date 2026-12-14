@@ -14,6 +14,8 @@ import {
   Calendar,
   ArrowRight,
   ArrowLeft,
+  UserPlus,
+  Flag,
 } from 'lucide-react';
 import { DashboardShell } from '../components/DashboardShell';
 import { KpiCard } from '../components/KpiCard';
@@ -22,16 +24,26 @@ import { apiRequest } from '../lib/api';
 import { formatDateShort } from '../lib/format';
 import { Booking, RoomUnit, ServiceRequestItem } from '../types';
 
+interface StaffUser {
+  _id: string;
+  fullName: string;
+  email: string;
+}
+
 interface StaffOverview {
   activeResortId: string | null;
   resorts: Array<{ _id: string; name: string; location: string }>;
   bookings: Booking[];
   rooms: RoomUnit[];
   tickets: ServiceRequestItem[];
+  staffUsers: StaffUser[];
   appliedFilters?: {
     search: string;
     status: string;
     view: string;
+    ticketAssignee: string;
+    ticketPriority: string;
+    ticketStatus: string;
   };
 }
 
@@ -39,6 +51,9 @@ interface FilterState {
   search: string;
   status: string;
   view: string;
+  ticketAssignee: string;
+  ticketPriority: string;
+  ticketStatus: string;
 }
 
 export function StaffDashboard() {
@@ -50,6 +65,9 @@ export function StaffDashboard() {
     search: '',
     status: '',
     view: '',
+    ticketAssignee: '',
+    ticketPriority: '',
+    ticketStatus: '',
   });
 
   const buildQueryString = (resortId = selectedResortId) => {
@@ -58,6 +76,9 @@ export function StaffDashboard() {
     if (filters.search) params.set('search', filters.search);
     if (filters.status) params.set('status', filters.status);
     if (filters.view) params.set('view', filters.view);
+    if (filters.ticketAssignee) params.set('ticketAssignee', filters.ticketAssignee);
+    if (filters.ticketPriority) params.set('ticketPriority', filters.ticketPriority);
+    if (filters.ticketStatus) params.set('ticketStatus', filters.ticketStatus);
     return params.toString() ? `?${params.toString()}` : '';
   };
 
@@ -76,6 +97,9 @@ export function StaffDashboard() {
           search: res.appliedFilters.search || '',
           status: res.appliedFilters.status || '',
           view: res.appliedFilters.view || '',
+          ticketAssignee: res.appliedFilters.ticketAssignee || '',
+          ticketPriority: res.appliedFilters.ticketPriority || '',
+          ticketStatus: res.appliedFilters.ticketStatus || '',
         });
       }
     } finally {
@@ -85,19 +109,16 @@ export function StaffDashboard() {
 
   const handleFilterChange = (key: keyof FilterState, value: string) => {
     setFilters((prev) => ({ ...prev, [key]: value }));
-    // Debounce search, immediate for others
-    if (key === 'search') {
-      // Could add debounce here if needed
-    }
     loadOverview();
   };
 
   const clearFilters = () => {
-    setFilters({ search: '', status: '', view: '' });
+    setFilters({ search: '', status: '', view: '', ticketAssignee: '', ticketPriority: '', ticketStatus: '' });
     loadOverview();
   };
 
   const hasActiveFilters = filters.search || filters.status || filters.view;
+  const hasActiveTicketFilters = filters.ticketAssignee || filters.ticketPriority || filters.ticketStatus;
 
   useEffect(() => {
     loadOverview();
@@ -131,6 +152,28 @@ export function StaffDashboard() {
     await apiRequest(`/staff/tickets/${ticketId}`, {
       method: 'PATCH',
       body: JSON.stringify({ status }),
+    });
+    await loadOverview();
+  };
+
+  const handleTicketAssign = async (
+    ticketId: string,
+    assignedTo: string | null
+  ) => {
+    await apiRequest(`/staff/tickets/${ticketId}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ assignedTo }),
+    });
+    await loadOverview();
+  };
+
+  const handleTicketPriority = async (
+    ticketId: string,
+    priority: ServiceRequestItem['priority']
+  ) => {
+    await apiRequest(`/staff/tickets/${ticketId}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ priority }),
     });
     await loadOverview();
   };
@@ -289,6 +332,87 @@ export function StaffDashboard() {
         </div>
       )}
 
+      {/* Ticket Filters - only show on tickets tab */}
+      {tab === 'tickets' && data && (
+        <div className="mt-4 flex flex-col sm:flex-row gap-3 items-start sm:items-center">
+          {/* Assignee Filter */}
+          <div className="relative w-full sm:w-48">
+            <UserPlus className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-stone-400" />
+            <select
+              value={filters.ticketAssignee}
+              onChange={(e) => handleFilterChange('ticketAssignee', e.target.value)}
+              className="w-full appearance-none pl-9 pr-8 py-2 text-sm border border-stone-300 rounded-full bg-white text-[#0F2926] focus:outline-none focus:ring-2 focus:ring-[#9E7840] focus:border-transparent cursor-pointer"
+            >
+              <option value="">All Assignees</option>
+              {data.staffUsers.map((u) => (
+                <option key={u._id} value={u._id}>
+                  {u.fullName}
+                </option>
+              ))}
+            </select>
+            <span className="absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none text-stone-400">
+              <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+              </svg>
+            </span>
+          </div>
+
+          {/* Priority Filter */}
+          <div className="relative w-full sm:w-40">
+            <Flag className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-stone-400" />
+            <select
+              value={filters.ticketPriority}
+              onChange={(e) => handleFilterChange('ticketPriority', e.target.value)}
+              className="w-full appearance-none pl-9 pr-8 py-2 text-sm border border-stone-300 rounded-full bg-white text-[#0F2926] focus:outline-none focus:ring-2 focus:ring-[#9E7840] focus:border-transparent cursor-pointer"
+            >
+              <option value="">All Priorities</option>
+              <option value="low">Low</option>
+              <option value="normal">Normal</option>
+              <option value="high">High</option>
+              <option value="urgent">Urgent</option>
+            </select>
+            <span className="absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none text-stone-400">
+              <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+              </svg>
+            </span>
+          </div>
+
+          {/* Status Filter */}
+          <div className="relative w-full sm:w-40">
+            <select
+              value={filters.ticketStatus}
+              onChange={(e) => handleFilterChange('ticketStatus', e.target.value)}
+              className="w-full appearance-none pl-3 pr-8 py-2 text-sm border border-stone-300 rounded-full bg-white text-[#0F2926] focus:outline-none focus:ring-2 focus:ring-[#9E7840] focus:border-transparent cursor-pointer"
+            >
+              <option value="">All Statuses</option>
+              <option value="open">Open</option>
+              <option value="in_progress">In Progress</option>
+              <option value="resolved">Resolved</option>
+            </select>
+            <span className="absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none text-stone-400">
+              <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+              </svg>
+            </span>
+          </div>
+
+          {/* Clear Filters */}
+          {hasActiveTicketFilters && (
+            <button
+              onClick={() => {
+                setFilters((prev) => ({ ...prev, ticketAssignee: '', ticketPriority: '', ticketStatus: '' }));
+                loadOverview();
+              }}
+              className="inline-flex items-center gap-1.5 rounded-full border border-stone-300 bg-white px-3 py-1.5 text-xs font-semibold text-stone-700 hover:bg-stone-100 transition-colors cursor-pointer"
+            >
+              <X className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Clear</span>
+            </button>
+          )}
+        </div>
+      )}
+
       {loading && !data ? (
         <div className="mt-6 h-64 animate-pulse rounded-3xl bg-stone-200/70" />
       ) : tab === 'desk' ? (
@@ -438,26 +562,63 @@ export function StaffDashboard() {
                   Guest: {t.guestId?.fullName} • Room {t.roomId?.roomNumber || 'N/A'} (
                   {t.bookingId?.bookingCode})
                 </p>
+                {t.assignedTo && (
+                  <p className="mt-1 text-xs text-stone-500 flex items-center gap-1">
+                    <User className="h-3.5 w-3.5" />
+                    Assigned: {t.assignedTo.fullName}
+                  </p>
+                )}
               </div>
 
-              <div className="mt-4 flex items-center gap-2 border-t border-stone-100 pt-3">
-                {t.status !== 'in_progress' && t.status !== 'resolved' && (
-                  <button
-                    onClick={() => handleTicketStatus(t._id, 'in_progress')}
-                    className="rounded-full bg-sky-700 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-sky-800 cursor-pointer"
+              <div className="mt-4 flex flex-col gap-2 border-t border-stone-100 pt-3">
+                {/* Assignee dropdown */}
+                {data && (
+                  <select
+                    value={t.assignedTo?._id || ''}
+                    onChange={(e) => handleTicketAssign(t._id, e.target.value || null)}
+                    className="w-full appearance-none pl-3 pr-8 py-2 text-sm border border-stone-300 rounded-full bg-white text-[#0F2926] focus:outline-none focus:ring-2 focus:ring-[#9E7840] focus:border-transparent cursor-pointer"
                   >
-                    Start Task
-                  </button>
+                    <option value="">Unassigned</option>
+                    {data.staffUsers.map((u) => (
+                      <option key={u._id} value={u._id}>
+                        {u.fullName}
+                      </option>
+                    ))}
+                  </select>
                 )}
-                {t.status !== 'resolved' && (
-                  <button
-                    onClick={() => handleTicketStatus(t._id, 'resolved')}
-                    className="inline-flex items-center gap-1 rounded-full bg-emerald-700 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800 cursor-pointer"
-                  >
-                    <CheckCircle2 className="h-3.5 w-3.5" />
-                    Mark Resolved
-                  </button>
-                )}
+
+                {/* Priority dropdown */}
+                <select
+                  value={t.priority}
+                  onChange={(e) => handleTicketPriority(t._id, e.target.value as ServiceRequestItem['priority'])}
+                  className="w-full appearance-none pl-3 pr-8 py-2 text-sm border border-stone-300 rounded-full bg-white text-[#0F2926] focus:outline-none focus:ring-2 focus:ring-[#9E7840] focus:border-transparent cursor-pointer"
+                >
+                  <option value="low">Low</option>
+                  <option value="normal">Normal</option>
+                  <option value="high">High</option>
+                  <option value="urgent">Urgent</option>
+                </select>
+
+                {/* Status actions */}
+                <div className="flex items-center gap-2">
+                  {t.status !== 'in_progress' && t.status !== 'resolved' && (
+                    <button
+                      onClick={() => handleTicketStatus(t._id, 'in_progress')}
+                      className="flex-1 rounded-full bg-sky-700 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-sky-800 cursor-pointer"
+                    >
+                      Start Task
+                    </button>
+                  )}
+                  {t.status !== 'resolved' && (
+                    <button
+                      onClick={() => handleTicketStatus(t._id, 'resolved')}
+                      className="inline-flex items-center gap-1 rounded-full bg-emerald-700 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800 cursor-pointer"
+                    >
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                      Mark Resolved
+                    </button>
+                  )}
+                </div>
               </div>
             </div>
           ))}

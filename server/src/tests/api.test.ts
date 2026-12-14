@@ -397,4 +397,226 @@ describe('Resort Booking Platform API', () => {
     });
 >>>>>9d4ced305d9ffac6f73193ffdf4fd0e7bffde93c
   });
+
+  describe('Staff Dashboard Ticket Assignment & Priority', () => {
+    it('returns staffUsers list in overview for assignee dropdown', async () => {
+      const res = await request(app)
+        .get('/api/staff/overview')
+        .set('Authorization', `Bearer ${staffToken}`);
+      expect(res.status).toBe(200);
+      expect(Array.isArray(res.body.staffUsers)).toBe(true);
+      expect(res.body.staffUsers.length).toBeGreaterThan(0);
+      expect(res.body.staffUsers[0]).toHaveProperty('fullName');
+      expect(res.body.staffUsers[0]).toHaveProperty('email');
+    });
+
+    it('filters tickets by assignee', async () => {
+      const overview = await request(app)
+        .get('/api/staff/overview')
+        .set('Authorization', `Bearer ${staffToken}`);
+      expect(overview.status).toBe(200);
+
+      const ticket = overview.body.tickets[0];
+      expect(ticket).toBeDefined();
+
+      const staffUser = overview.body.staffUsers[0];
+      const assignRes = await request(app)
+        .patch(`/api/staff/tickets/${ticket._id}`)
+        .set('Authorization', `Bearer ${staffToken}`)
+        .send({ assignedTo: staffUser._id });
+      expect(assignRes.status).toBe(200);
+      expect(assignRes.body.ticket.assignedTo).toBeDefined();
+      expect(assignRes.body.ticket.assignedTo._id).toBe(staffUser._id);
+
+      const filtered = await request(app)
+        .get('/api/staff/overview')
+        .query({ ticketAssignee: staffUser._id })
+        .set('Authorization', `Bearer ${staffToken}`);
+      expect(filtered.status).toBe(200);
+      filtered.body.tickets.forEach((t: { assignedTo: { _id: string } }) => {
+        expect(t.assignedTo._id).toBe(staffUser._id);
+      });
+      expect(filtered.body.appliedFilters.ticketAssignee).toBe(staffUser._id);
+    });
+
+    it('filters tickets by priority', async () => {
+      const overview = await request(app)
+        .get('/api/staff/overview')
+        .set('Authorization', `Bearer ${staffToken}`);
+      expect(overview.status).toBe(200);
+
+      const ticket = overview.body.tickets[0];
+      expect(ticket).toBeDefined();
+
+      const priorityRes = await request(app)
+        .patch(`/api/staff/tickets/${ticket._id}`)
+        .set('Authorization', `Bearer ${staffToken}`)
+        .send({ priority: 'urgent' });
+      expect(priorityRes.status).toBe(200);
+      expect(priorityRes.body.ticket.priority).toBe('urgent');
+
+      const filtered = await request(app)
+        .get('/api/staff/overview')
+        .query({ ticketPriority: 'urgent' })
+        .set('Authorization', `Bearer ${staffToken}`);
+      expect(filtered.status).toBe(200);
+      filtered.body.tickets.forEach((t: { priority: string }) => {
+        expect(t.priority).toBe('urgent');
+      });
+      expect(filtered.body.appliedFilters.ticketPriority).toBe('urgent');
+    });
+
+    it('filters tickets by status', async () => {
+      const overview = await request(app)
+        .get('/api/staff/overview')
+        .set('Authorization', `Bearer ${staffToken}`);
+      expect(overview.status).toBe(200);
+
+      const ticket = overview.body.tickets[0];
+      expect(ticket).toBeDefined();
+
+      const statusRes = await request(app)
+        .patch(`/api/staff/tickets/${ticket._id}`)
+        .set('Authorization', `Bearer ${staffToken}`)
+        .send({ status: 'in_progress' });
+      expect(statusRes.status).toBe(200);
+      expect(statusRes.body.ticket.status).toBe('in_progress');
+
+      const filtered = await request(app)
+        .get('/api/staff/overview')
+        .query({ ticketStatus: 'in_progress' })
+        .set('Authorization', `Bearer ${staffToken}`);
+      expect(filtered.status).toBe(200);
+      filtered.body.tickets.forEach((t: { status: string }) => {
+        expect(t.status).toBe('in_progress');
+      });
+      expect(filtered.body.appliedFilters.ticketStatus).toBe('in_progress');
+    });
+
+    it('preserves assignee when updating status', async () => {
+      const overview = await request(app)
+        .get('/api/staff/overview')
+        .set('Authorization', `Bearer ${staffToken}`);
+      expect(overview.status).toBe(200);
+
+      const ticket = overview.body.tickets[0];
+      expect(ticket).toBeDefined();
+
+      const staffUser = overview.body.staffUsers[0];
+
+      // Assign ticket
+      const assignRes = await request(app)
+        .patch(`/api/staff/tickets/${ticket._id}`)
+        .set('Authorization', `Bearer ${staffToken}`)
+        .send({ assignedTo: staffUser._id });
+      expect(assignRes.status).toBe(200);
+      expect(assignRes.body.ticket.assignedTo._id).toBe(staffUser._id);
+
+      // Update status - assignee should be preserved
+      const statusRes = await request(app)
+        .patch(`/api/staff/tickets/${ticket._id}`)
+        .set('Authorization', `Bearer ${staffToken}`)
+        .send({ status: 'in_progress' });
+      expect(statusRes.status).toBe(200);
+      expect(statusRes.body.ticket.status).toBe('in_progress');
+      expect(statusRes.body.ticket.assignedTo._id).toBe(staffUser._id);
+
+      // Resolve - assignee should still be preserved
+      const resolveRes = await request(app)
+        .patch(`/api/staff/tickets/${ticket._id}`)
+        .set('Authorization', `Bearer ${staffToken}`)
+        .send({ status: 'resolved' });
+      expect(resolveRes.status).toBe(200);
+      expect(resolveRes.body.ticket.status).toBe('resolved');
+      expect(resolveRes.body.ticket.assignedTo._id).toBe(staffUser._id);
+    });
+
+    it('allows reassignment of tickets', async () => {
+      const overview = await request(app)
+        .get('/api/staff/overview')
+        .set('Authorization', `Bearer ${staffToken}`);
+      expect(overview.status).toBe(200);
+
+      const ticket = overview.body.tickets[0];
+      expect(ticket).toBeDefined();
+
+      const staffUsers = overview.body.staffUsers;
+      expect(staffUsers.length).toBeGreaterThanOrEqual(2);
+
+      // Assign to first staff
+      await request(app)
+        .patch(`/api/staff/tickets/${ticket._id}`)
+        .set('Authorization', `Bearer ${staffToken}`)
+        .send({ assignedTo: staffUsers[0]._id });
+
+      // Reassign to second staff
+      const reassignRes = await request(app)
+        .patch(`/api/staff/tickets/${ticket._id}`)
+        .set('Authorization', `Bearer ${staffToken}`)
+        .send({ assignedTo: staffUsers[1]._id });
+      expect(reassignRes.status).toBe(200);
+      expect(reassignRes.body.ticket.assignedTo._id).toBe(staffUsers[1]._id);
+
+      // Unassign
+      const unassignRes = await request(app)
+        .patch(`/api/staff/tickets/${ticket._id}`)
+        .set('Authorization', `Bearer ${staffToken}`)
+        .send({ assignedTo: null });
+      expect(unassignRes.status).toBe(200);
+      expect(unassignRes.body.ticket.assignedTo).toBeNull();
+    });
+
+    it('audit logs assignment and priority changes', async () => {
+      const overview = await request(app)
+        .get('/api/staff/overview')
+        .set('Authorization', `Bearer ${staffToken}`);
+      expect(overview.status).toBe(200);
+
+      const ticket = overview.body.tickets[0];
+      expect(ticket).toBeDefined();
+
+      const staffUser = overview.body.staffUsers[0];
+
+      // Ticket already has priority 'high', change to 'urgent' to trigger audit
+      await request(app)
+        .patch(`/api/staff/tickets/${ticket._id}`)
+        .set('Authorization', `Bearer ${staffToken}`)
+        .send({ assignedTo: staffUser._id, priority: 'urgent' });
+
+      const auditRes = await request(app)
+        .get('/api/admin/overview')
+        .set('Authorization', `Bearer ${adminToken}`);
+      expect(auditRes.status).toBe(200);
+
+      const log = auditRes.body.auditLogs.find(
+        (l: { action: string; entityId: string }) =>
+          l.action === 'SERVICE_TICKET_UPDATED' && l.entityId === ticket._id
+      );
+      expect(log).toBeDefined();
+      expect(log.details).toContain('assignee:');
+      expect(log.details).toContain('priority:');
+    });
+
+    it('validates assignee must be active staff user', async () => {
+      const overview = await request(app)
+        .get('/api/staff/overview')
+        .set('Authorization', `Bearer ${staffToken}`);
+      expect(overview.status).toBe(200);
+
+      const ticket = overview.body.tickets[0];
+      expect(ticket).toBeDefined();
+
+      // Try to assign to a guest user (invalid)
+      const guestRes = await request(app)
+        .get('/api/auth/me')
+        .set('Authorization', `Bearer ${guestToken}`);
+      const guestId = guestRes.body.user.id;
+
+      const invalidAssign = await request(app)
+        .patch(`/api/staff/tickets/${ticket._id}`)
+        .set('Authorization', `Bearer ${staffToken}`)
+        .send({ assignedTo: guestId });
+      expect(invalidAssign.status).toBe(400);
+    });
+  });
 });
