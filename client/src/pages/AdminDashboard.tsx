@@ -12,6 +12,7 @@ import { DashboardShell } from '../components/DashboardShell';
 import { KpiCard } from '../components/KpiCard';
 import { StatusBadge } from '../components/StatusBadge';
 import { apiRequest } from '../lib/api';
+import { filterResortsByName } from '../lib/resortSearch.js';
 import { formatCurrencyExact, formatDateShort } from '../lib/format';
 import { AuditLogItem, Resort, UserRole } from '../types';
 
@@ -52,6 +53,7 @@ export function AdminDashboard() {
   const [data, setData] = useState<AdminOverviewResponse | null>(null);
   const [tab, setTab] = useState<'resorts' | 'users' | 'ledger' | 'audit'>('resorts');
   const [loading, setLoading] = useState(true);
+  const [resortSearch, setResortSearch] = useState('');
   const [pendingResortStatus, setPendingResortStatus] = useState<{
     id: string;
     name: string;
@@ -135,6 +137,8 @@ export function AdminDashboard() {
     });
     await loadOverview();
   };
+
+  const filteredResorts = data ? filterResortsByName(data.resorts, resortSearch) : [];
 
   return (
     <DashboardShell
@@ -222,7 +226,20 @@ export function AdminDashboard() {
             {tab === 'resorts' && (
               <div className="mt-6 grid gap-6 lg:grid-cols-12">
                 <div className="space-y-4 lg:col-span-7">
-                  {data.resorts.map((r) => (
+                  <input
+                    type="search"
+                    value={resortSearch}
+                    onChange={(event) => setResortSearch(event.target.value)}
+                    placeholder="Search resorts by name"
+                    aria-label="Search resorts by name"
+                    className="w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2.5 text-sm"
+                  />
+                  {filteredResorts.length === 0 ? (
+                    <p className="rounded-2xl border border-stone-200 bg-white px-5 py-8 text-center text-sm text-stone-500">
+                      No resorts match “{resortSearch}”.
+                    </p>
+                  ) : (
+                    filteredResorts.map((r) => (
                     <div
                       key={r._id}
                       className="flex flex-wrap items-center justify-between gap-4 rounded-3xl border border-stone-200 bg-white p-5 shadow-xs"
@@ -267,7 +284,8 @@ export function AdminDashboard() {
                         <option value="archived">Archived</option>
                       </select>
                     </div>
-                  ))}
+                    ))
+                  )}
                 </div>
 
                 <div className="rounded-3xl border border-stone-200 bg-white p-6 shadow-xs lg:col-span-5">
