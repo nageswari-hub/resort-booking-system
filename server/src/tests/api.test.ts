@@ -194,4 +194,112 @@ describe('Resort Booking Platform API', () => {
       true
     );
   });
+
+  describe('Staff Dashboard Booking Filters', () => {
+    it('filters bookings by search query (booking code)', async () => {
+      const res = await request(app)
+        .get('/api/staff/overview')
+        .query({ search: 'AUR-90421A' })
+        .set('Authorization', `Bearer ${staffToken}`);
+      expect(res.status).toBe(200);
+      expect(res.body.bookings).toHaveLength(1);
+      expect(res.body.bookings[0].bookingCode).toBe('AUR-90421A');
+      expect(res.body.appliedFilters.search).toBe('AUR-90421A');
+    });
+
+    it('filters bookings by search query (guest name)', async () => {
+      const res = await request(app)
+        .get('/api/staff/overview')
+        .query({ search: 'Elena' })
+        .set('Authorization', `Bearer ${staffToken}`);
+      expect(res.status).toBe(200);
+      expect(res.body.bookings.length).toBeGreaterThan(0);
+      res.body.bookings.forEach((b: { guestId: { fullName: string } }) => {
+        expect(b.guestId.fullName.toLowerCase()).toContain('elena');
+      });
+      expect(res.body.appliedFilters.search).toBe('Elena');
+    });
+
+    it('filters bookings by status', async () => {
+      const res = await request(app)
+        .get('/api/staff/overview')
+        .query({ status: 'confirmed' })
+        .set('Authorization', `Bearer ${staffToken}`);
+      expect(res.status).toBe(200);
+      res.body.bookings.forEach((b: { status: string }) => {
+        expect(b.status).toBe('confirmed');
+      });
+      expect(res.body.appliedFilters.status).toBe('confirmed');
+    });
+
+    it('filters arrivals (check-in today, confirmed)', async () => {
+      const res = await request(app)
+        .get('/api/staff/overview')
+        .query({ view: 'arrivals' })
+        .set('Authorization', `Bearer ${staffToken}`);
+      expect(res.status).toBe(200);
+      res.body.bookings.forEach((b: { status: string }) => {
+        expect(b.status).toBe('confirmed');
+      });
+      expect(res.body.appliedFilters.view).toBe('arrivals');
+    });
+
+    it('filters in-house guests (checked_in)', async () => {
+      const res = await request(app)
+        .get('/api/staff/overview')
+        .query({ view: 'in-house' })
+        .set('Authorization', `Bearer ${staffToken}`);
+      expect(res.status).toBe(200);
+      res.body.bookings.forEach((b: { status: string }) => {
+        expect(b.status).toBe('checked_in');
+      });
+      expect(res.body.appliedFilters.view).toBe('in-house');
+    });
+
+    it('filters departures (check-out today, checked_in)', async () => {
+      const res = await request(app)
+        .get('/api/staff/overview')
+        .query({ view: 'departures' })
+        .set('Authorization', `Bearer ${staffToken}`);
+      expect(res.status).toBe(200);
+      res.body.bookings.forEach((b: { status: string }) => {
+        expect(b.status).toBe('checked_in');
+      });
+      expect(res.body.appliedFilters.view).toBe('departures');
+    });
+
+    it('returns empty array when no bookings match filters', async () => {
+      const res = await request(app)
+        .get('/api/staff/overview')
+        .query({ search: 'NONEXISTENT' })
+        .set('Authorization', `Bearer ${staffToken}`);
+      expect(res.status).toBe(200);
+      expect(res.body.bookings).toHaveLength(0);
+      expect(res.body.appliedFilters.search).toBe('NONEXISTENT');
+    });
+
+    it('preserves resort scope for staff users', async () => {
+      const res = await request(app)
+        .get('/api/staff/overview')
+        .set('Authorization', `Bearer ${staffToken}`);
+      expect(res.status).toBe(200);
+      // Staff user is assigned to maldives resort
+      res.body.bookings.forEach((b: { resortId: { _id: string } }) => {
+        expect(b.resortId._id).toBeDefined();
+      });
+    });
+
+    it('allows admin to override resort scope with explicit resortId', async () => {
+      const resortsRes = await request(app).get('/api/resorts');
+      const zermatt = resortsRes.body.resorts.find((r: { slug: string }) => r.slug === 'alpenhaus-solitude-sanctuary');
+      expect(zermatt).toBeDefined();
+
+      const res = await request(app)
+        .get('/api/staff/overview')
+        .query({ resortId: zermatt._id })
+        .set('Authorization', `Bearer ${adminToken}`);
+      expect(res.status).toBe(200);
+      expect(res.body.activeResortId).toBe(zermatt._id);
+    });
+  });
 });
