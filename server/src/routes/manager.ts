@@ -13,6 +13,20 @@ import { recordAudit } from '../services/audit.js';
 const router = Router();
 router.use(requireAuth, requireRole('manager', 'admin'));
 
+const amenityItemSchema = z.string().trim().min(2).max(60);
+
+function validateUniqueAmenities(amenities?: string[]) {
+  if (!amenities) return;
+  const seen = new Set<string>();
+  for (const item of amenities) {
+    const key = item.trim().toLowerCase();
+    if (seen.has(key)) {
+      throw new AppError(400, `Duplicate amenity "${item.trim()}" is not allowed.`);
+    }
+    seen.add(key);
+  }
+}
+
 const createRoomTypeSchema = z.object({
   resortId: z.string().min(1).optional(),
   name: z.string().trim().min(2).max(100),
@@ -22,7 +36,7 @@ const createRoomTypeSchema = z.object({
   maxGuests: z.number().int().min(1).max(12),
   sizeSqFt: z.number().int().min(200).optional(),
   bedConfig: z.string().trim().optional(),
-  amenities: z.array(z.string().trim().min(1)).optional(),
+  amenities: z.array(amenityItemSchema).optional(),
   imageUrl: z.string().trim().url().optional().or(z.literal('')),
   active: z.boolean().optional(),
 });
@@ -33,7 +47,7 @@ const updateRoomTypeSchema = z.object({
   description: z.string().trim().min(10).optional(),
   basePrice: z.number().min(50).optional(),
   maxGuests: z.number().int().min(1).max(12).optional(),
-  amenities: z.array(z.string().trim().min(1)).optional(),
+  amenities: z.array(amenityItemSchema).optional(),
   imageUrl: z.string().trim().url().optional().or(z.literal('')),
   active: z.boolean().optional(),
 });
@@ -124,6 +138,8 @@ router.post(
       throw new AppError(409, 'A room category with this name already exists in this resort');
     }
 
+    validateUniqueAmenities(req.body.amenities);
+
     const defaultImage =
       'https://images.unsplash.com/photo-1582719478250-c89cae4dc85b?auto=format&fit=crop&w=1200&q=80';
     const imageUrl = req.body.imageUrl?.trim();
@@ -181,6 +197,8 @@ router.patch(
         throw new AppError(409, 'A room category with this name already exists in this resort');
       }
     }
+
+    validateUniqueAmenities(req.body.amenities);
 
     const updateData: Record<string, unknown> = { ...req.body };
     if (req.body.imageUrl !== undefined) {

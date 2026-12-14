@@ -11,6 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import { DashboardShell } from '../components/DashboardShell';
+import { AmenitiesSelector, getAmenityIcon } from '../components/AmenitiesSelector';
 import { KpiCard } from '../components/KpiCard';
 import { StatusBadge } from '../components/StatusBadge';
 import { apiRequest } from '../lib/api';
@@ -65,7 +66,7 @@ export function ManagerDashboard() {
   const [catDescription, setCatDescription] = useState('');
   const [catMaxGuests, setCatMaxGuests] = useState('2');
   const [catBasePrice, setCatBasePrice] = useState('250');
-  const [catAmenities, setCatAmenities] = useState('');
+  const [catAmenities, setCatAmenities] = useState<string[]>([]);
   const [catImageUrl, setCatImageUrl] = useState('');
   const [catActive, setCatActive] = useState(true);
   const [catSubmitting, setCatSubmitting] = useState(false);
@@ -79,7 +80,7 @@ export function ManagerDashboard() {
   const [editDescription, setEditDescription] = useState('');
   const [editMaxGuests, setEditMaxGuests] = useState('2');
   const [editBasePrice, setEditBasePrice] = useState('250');
-  const [editAmenities, setEditAmenities] = useState('');
+  const [editAmenities, setEditAmenities] = useState<string[]>([]);
   const [editImageUrl, setEditImageUrl] = useState('');
   const [editActive, setEditActive] = useState(true);
   const [editSubmitting, setEditSubmitting] = useState(false);
@@ -167,10 +168,7 @@ export function ManagerDashboard() {
       }
     }
 
-    const amenitiesList = catAmenities
-      .split(',')
-      .map((item) => item.trim())
-      .filter(Boolean);
+    const amenitiesList = catAmenities;
 
     setCatSubmitting(true);
     try {
@@ -193,7 +191,7 @@ export function ManagerDashboard() {
       setCatDescription('');
       setCatMaxGuests('2');
       setCatBasePrice('250');
-      setCatAmenities('');
+      setCatAmenities([]);
       setCatImageUrl('');
       setCatActive(true);
       setCatSuccess(`Room category "${trimmedName}" created.`);
@@ -212,7 +210,7 @@ export function ManagerDashboard() {
     setEditDescription(rt.description || '');
     setEditMaxGuests(String(rt.maxGuests));
     setEditBasePrice(String(rt.basePrice));
-    setEditAmenities((rt.amenities || []).join(', '));
+    setEditAmenities(rt.amenities || []);
     setEditImageUrl(rt.images?.[0] || '');
     setEditActive(rt.active !== false);
     setEditError('');
@@ -258,10 +256,7 @@ export function ManagerDashboard() {
       }
     }
 
-    const amenitiesList = editAmenities
-      .split(',')
-      .map((item) => item.trim())
-      .filter(Boolean);
+    const amenitiesList = editAmenities;
 
     setEditSubmitting(true);
     try {
@@ -652,13 +647,7 @@ export function ManagerDashboard() {
                   </div>
                 </div>
 
-                <input
-                  type="text"
-                  value={catAmenities}
-                  onChange={(e) => setCatAmenities(e.target.value)}
-                  placeholder="Amenities (comma-separated, e.g. Ocean View, Plunge Pool)"
-                  className="w-full rounded-xl border border-stone-300 px-3 py-2 text-xs"
-                />
+                <AmenitiesSelector selected={catAmenities} onChange={setCatAmenities} />
 
                 <input
                   type="url"
@@ -875,17 +864,7 @@ export function ManagerDashboard() {
                 </div>
               </div>
 
-              <div>
-                <label className="block text-[10px] font-semibold uppercase text-stone-500">
-                  Amenities (comma-separated)
-                </label>
-                <input
-                  type="text"
-                  value={editAmenities}
-                  onChange={(e) => setEditAmenities(e.target.value)}
-                  className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2 text-xs"
-                />
-              </div>
+              <AmenitiesSelector selected={editAmenities} onChange={setEditAmenities} />
 
               <div>
                 <label className="block text-[10px] font-semibold uppercase text-stone-500">
