@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react';
 import {
   Activity,
   Building2,
+  Check,
+  Copy,
   Database,
   DollarSign,
   Plus,
@@ -12,6 +14,7 @@ import { DashboardShell } from '../components/DashboardShell';
 import { KpiCard } from '../components/KpiCard';
 import { StatusBadge } from '../components/StatusBadge';
 import { apiRequest } from '../lib/api';
+import { copyTextToClipboard } from '../lib/clipboard.js';
 import { formatCurrencyExact, formatDateShort } from '../lib/format';
 import { AuditLogItem, Resort, UserRole } from '../types';
 
@@ -52,6 +55,11 @@ export function AdminDashboard() {
   const [data, setData] = useState<AdminOverviewResponse | null>(null);
   const [tab, setTab] = useState<'resorts' | 'users' | 'ledger' | 'audit'>('resorts');
   const [loading, setLoading] = useState(true);
+  const [auditCopyFeedback, setAuditCopyFeedback] = useState<{
+    eventId: string;
+    message: string;
+    error: boolean;
+  } | null>(null);
   const [pendingResortStatus, setPendingResortStatus] = useState<{
     id: string;
     name: string;
@@ -134,6 +142,20 @@ export function AdminDashboard() {
       body: JSON.stringify({ role, assignedResortId }),
     });
     await loadOverview();
+  };
+
+  const handleCopyAuditEventId = async (
+    event: React.MouseEvent<HTMLButtonElement>,
+    eventId: string
+  ) => {
+    event.stopPropagation();
+    try {
+      await copyTextToClipboard(eventId);
+      setAuditCopyFeedback({ eventId, message: 'Event ID copied', error: false });
+    } catch {
+      setAuditCopyFeedback({ eventId, message: 'Could not copy event ID', error: true });
+    }
+    window.setTimeout(() => setAuditCopyFeedback(null), 2500);
   };
 
   return (
@@ -468,6 +490,30 @@ export function AdminDashboard() {
                           </span>
                         </div>
                         <p className="mt-1 text-stone-700">{log.details}</p>
+                        <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-stone-500">
+                          <span className="font-mono">Event ID: {log._id}</span>
+                          <button
+                            type="button"
+                            aria-label={`Copy audit event ID ${log._id}`}
+                            title="Copy event ID"
+                            onClick={(event) => handleCopyAuditEventId(event, log._id)}
+                            className="rounded p-1 text-stone-500 transition-colors hover:bg-stone-200 hover:text-[#0F2926]"
+                          >
+                            {auditCopyFeedback?.eventId === log._id && !auditCopyFeedback.error ? (
+                              <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                            ) : (
+                              <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                            )}
+                          </button>
+                          {auditCopyFeedback?.eventId === log._id && (
+                            <span
+                              role={auditCopyFeedback.error ? 'alert' : 'status'}
+                              className={auditCopyFeedback.error ? 'text-red-700' : 'text-emerald-700'}
+                            >
+                              {auditCopyFeedback.message}
+                            </span>
+                          )}
+                        </div>
                         <p className="mt-0.5 text-[11px] text-stone-500">
                           Actor: {log.actorEmail} ({log.actorRole})
                         </p>
