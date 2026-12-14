@@ -28,9 +28,14 @@ const createRoomTypeSchema = z.object({
 });
 
 const updateRoomTypeSchema = z.object({
+  name: z.string().trim().min(2).max(100).optional(),
+  category: z.enum(['suite', 'villa', 'cabana', 'penthouse']).optional(),
+  description: z.string().trim().min(10).optional(),
   basePrice: z.number().min(50).optional(),
   maxGuests: z.number().int().min(1).max(12).optional(),
-  description: z.string().min(5).optional(),
+  amenities: z.array(z.string().trim().min(1)).optional(),
+  imageUrl: z.string().trim().url().optional().or(z.literal('')),
+  active: z.boolean().optional(),
 });
 
 const createRoomSchema = z.object({
@@ -153,7 +158,43 @@ router.patch(
   '/room-types/:id',
   validateBody(updateRoomTypeSchema),
   asyncHandler(async (req, res) => {
-    const roomType = await RoomType.findByIdAndUpdate(req.params.id, req.body, { new: true });
+    const existing = await RoomType.findById(req.params.id);
+    if (!existing) throw new AppError(404, 'Room category not found.');
+
+    const isAdmin = req.user?.role === 'admin';
+    if (!isAdmin) {
+      if (!req.user?.assignedResortId || existing.resortId.toString() !== req.user.assignedResortId) {
+        throw new AppError(403, 'You can only edit room categories for your assigned resort');
+      }
+    }
+
+    if (req.body.name) {
+      const escapedName = req.body.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const duplicate = await RoomType.findOne({
+        _id: { $ne: existing._id },
+        resortId: existing.resortId,
+        name: { $regex: new RegExp(`^${escapedName}$`, 'i') },
+      })
+        .select('_id')
+        .lean();
+      if (duplicate) {
+        throw new AppError(409, 'A room category with this name already exists in this resort');
+      }
+    }
+
+    const updateData: Record<string, unknown> = { ...req.body };
+    if (req.body.imageUrl !== undefined) {
+      const trimmedUrl = req.body.imageUrl.trim();
+      if (trimmedUrl) {
+        updateData.images = [trimmedUrl];
+      }
+      delete updateData.imageUrl;
+    }
+
+    const roomType = await RoomType.findByIdAndUpdate(req.params.id, updateData, {
+      new: true,
+      runValidators: true,
+    });
     if (!roomType) throw new AppError(404, 'Room category not found.');
 
     await recordAudit({

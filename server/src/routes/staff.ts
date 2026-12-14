@@ -29,15 +29,52 @@ router.get(
 
     const resortFilter = resortId ? { resortId } : {};
 
+    // Parse filter query parameters
+    const search = (req.query.search as string)?.trim() || '';
+    const statusFilter = (req.query.status as string) || '';
+    const viewFilter = (req.query.view as string) || ''; // 'arrivals', 'in-house', 'departures'
+
+    // Build booking query (without search - we'll filter search in memory after populate)
+    const bookingQuery: Record<string, unknown> = { ...resortFilter };
+
+    // Status filter
+    if (statusFilter && ['confirmed', 'checked_in', 'checked_out'].includes(statusFilter)) {
+      bookingQuery.status = statusFilter;
+    } else {
+      bookingQuery.status = { $in: ['confirmed', 'checked_in', 'checked_out'] };
+    }
+
+    // View filter (arrivals, in-house, departures)
+    const now = new Date();
+    const startOfToday = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+    const endOfToday = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1));
+
+    if (viewFilter === 'arrivals') {
+      bookingQuery.checkIn = { $gte: startOfToday, $lt: endOfToday };
+      bookingQuery.status = 'confirmed';
+    } else if (viewFilter === 'in-house') {
+      bookingQuery.status = 'checked_in';
+    } else if (viewFilter === 'departures') {
+      bookingQuery.checkOut = { $gte: startOfToday, $lt: endOfToday };
+      bookingQuery.status = 'checked_in';
+    }
+
+    // Search filter regex (for in-memory filtering after populate)
+    let searchFilter: Record<string, unknown> | null = null;
+    if (search) {
+      const searchRegex = new RegExp(search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+      searchFilter = { bookingCode: searchRegex, fullName: searchRegex };
+    }
+
     const [resorts, bookings, rooms, tickets] = await Promise.all([
       Resort.find({ status: { $ne: 'archived' } }).select('name location').lean(),
-      Booking.find({ ...resortFilter, status: { $in: ['confirmed', 'checked_in', 'checked_out'] } })
+      Booking.find(bookingQuery)
         .populate('guestId', 'fullName email phone')
         .populate('roomTypeId', 'name category')
         .populate('roomId', 'roomNumber floor housekeepingStatus')
         .populate('resortId', 'name')
         .sort({ checkIn: 1 })
-        .limit(80)
+        .limit(200) // Increase limit to allow for in-memory filtering
         .lean(),
       Room.find({ ...resortFilter, isActive: true })
         .populate('roomTypeId', 'name category basePrice')
@@ -54,12 +91,33 @@ router.get(
         .lean(),
     ]);
 
+    // Apply search filter in memory (booking code OR guest name)
+    let filteredBookings = bookings;
+    if (search && searchFilter) {
+      const bookingCodeRegex = searchFilter.bookingCode as RegExp;
+      const fullNameRegex = searchFilter.fullName as RegExp;
+      filteredBookings = bookings.filter((b: Record<string, unknown>) => {
+        const matchesCode = bookingCodeRegex.test(String(b.bookingCode));
+        const guest = b.guestId as Record<string, unknown> | null;
+        const matchesGuest = guest && fullNameRegex.test(String(guest.fullName));
+        return matchesCode || matchesGuest;
+      });
+    }
+
+    // Apply limit after filtering
+    filteredBookings = filteredBookings.slice(0, 80);
+
     res.json({
       activeResortId: resortId || null,
       resorts,
-      bookings,
+      bookings: filteredBookings,
       rooms,
       tickets,
+      appliedFilters: {
+        search,
+        status: statusFilter,
+        view: viewFilter,
+      },
     });
   })
 );
