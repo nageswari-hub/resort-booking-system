@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react';
 import {
   Activity,
   Building2,
+  Check,
+  Copy,
   Database,
   DollarSign,
   Plus,
@@ -12,6 +14,7 @@ import { DashboardShell } from '../components/DashboardShell';
 import { KpiCard } from '../components/KpiCard';
 import { StatusBadge } from '../components/StatusBadge';
 import { apiRequest } from '../lib/api';
+import { copyTextToClipboard } from '../lib/clipboard.js';
 import { formatCurrencyExact, formatDateShort } from '../lib/format';
 import { AuditLogItem, Resort, UserRole } from '../types';
 
@@ -52,6 +55,7 @@ export function AdminDashboard() {
   const [data, setData] = useState<AdminOverviewResponse | null>(null);
   const [tab, setTab] = useState<'resorts' | 'users' | 'ledger' | 'audit'>('resorts');
   const [loading, setLoading] = useState(true);
+  const [copyFeedback, setCopyFeedback] = useState<{ bookingId: string; message: string; error: boolean } | null>(null);
 
   // Onboard Resort Form
   const [name, setName] = useState('');
@@ -106,6 +110,21 @@ export function AdminDashboard() {
       body: JSON.stringify({ role, assignedResortId }),
     });
     await loadOverview();
+  };
+
+  const handleCopyBookingReference = async (
+    event: React.MouseEvent<HTMLButtonElement>,
+    bookingId: string,
+    bookingCode: string
+  ) => {
+    event.stopPropagation();
+    try {
+      await copyTextToClipboard(bookingCode);
+      setCopyFeedback({ bookingId, message: 'Booking reference copied', error: false });
+    } catch {
+      setCopyFeedback({ bookingId, message: 'Could not copy booking reference', error: true });
+    }
+    window.setTimeout(() => setCopyFeedback(null), 2500);
   };
 
   return (
@@ -353,7 +372,30 @@ export function AdminDashboard() {
                     {data.recentBookings.map((b) => (
                       <tr key={b._id}>
                         <td className="px-5 py-3.5 font-mono text-xs font-bold text-[#9E7840]">
-                          {b.bookingCode}
+                          <span className="inline-flex items-center gap-1.5">
+                            {b.bookingCode}
+                            <button
+                              type="button"
+                              aria-label={`Copy booking reference ${b.bookingCode}`}
+                              title="Copy booking reference"
+                              onClick={(event) => handleCopyBookingReference(event, b._id, b.bookingCode)}
+                              className="rounded p-1 text-stone-500 transition-colors hover:bg-stone-100 hover:text-[#0F2926]"
+                            >
+                              {copyFeedback?.bookingId === b._id && !copyFeedback.error ? (
+                                <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                              ) : (
+                                <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                              )}
+                            </button>
+                            {copyFeedback?.bookingId === b._id && (
+                              <span
+                                role={copyFeedback.error ? 'alert' : 'status'}
+                                className={`font-sans text-[11px] font-medium ${copyFeedback.error ? 'text-red-700' : 'text-emerald-700'}`}
+                              >
+                                {copyFeedback.message}
+                              </span>
+                            )}
+                          </span>
                         </td>
                         <td className="px-5 py-3.5 text-xs font-semibold text-[#0F2926]">
                           {b.resortId?.name}
