@@ -1,3 +1,4 @@
+
 import { useEffect, useState } from 'react';
 import {
   Activity,
@@ -14,6 +15,7 @@ import { DashboardShell } from '../components/DashboardShell';
 import { KpiCard } from '../components/KpiCard';
 import { StatusBadge } from '../components/StatusBadge';
 import { apiRequest } from '../lib/api';
+import { filterResortsByName } from '../lib/resortSearch.js';
 import { copyTextToClipboard } from '../lib/clipboard.js';
 import { formatCurrencyExact, formatDateShort } from '../lib/format';
 import { AuditLogItem, Resort, UserRole } from '../types';
@@ -55,24 +57,28 @@ export function AdminDashboard() {
   const [data, setData] = useState<AdminOverviewResponse | null>(null);
   const [tab, setTab] = useState<'resorts' | 'users' | 'ledger' | 'audit'>('resorts');
   const [loading, setLoading] = useState(true);
+  const [resortSearch, setResortSearch] = useState('');
+
   const [auditCopyFeedback, setAuditCopyFeedback] = useState<{
     eventId: string;
     message: string;
     error: boolean;
   } | null>(null);
+
   const [pendingResortStatus, setPendingResortStatus] = useState<{
     id: string;
     name: string;
     currentStatus: Resort['status'];
     requestedStatus: Resort['status'];
   } | null>(null);
+
   const [updatingResortStatus, setUpdatingResortStatus] = useState(false);
+
   const [resortStatusFeedback, setResortStatusFeedback] = useState<{
     type: 'success' | 'error';
     message: string;
   } | null>(null);
 
-  // Onboard Resort Form
   const [name, setName] = useState('');
   const [location, setLocation] = useState('');
   const [country, setCountry] = useState('');
@@ -109,18 +115,22 @@ export function AdminDashboard() {
 
   const handleResortStatus = async () => {
     if (!pendingResortStatus || updatingResortStatus) return;
+
     setUpdatingResortStatus(true);
     setResortStatusFeedback(null);
+
     try {
       await apiRequest(`/admin/resorts/${pendingResortStatus.id}/status`, {
         method: 'PATCH',
         body: JSON.stringify({ status: pendingResortStatus.requestedStatus }),
       });
-      setPendingResortStatus(null);
+
       setResortStatusFeedback({
         type: 'success',
         message: `${pendingResortStatus.name} status updated to ${pendingResortStatus.requestedStatus}.`,
       });
+
+      setPendingResortStatus(null);
       await loadOverview();
     } catch (error) {
       setResortStatusFeedback({
@@ -144,17 +154,31 @@ export function AdminDashboard() {
     await loadOverview();
   };
 
+  const filteredResorts = data
+    ? filterResortsByName(data.resorts, resortSearch)
+    : [];
+
   const handleCopyAuditEventId = async (
     event: React.MouseEvent<HTMLButtonElement>,
     eventId: string
   ) => {
     event.stopPropagation();
+
     try {
       await copyTextToClipboard(eventId);
-      setAuditCopyFeedback({ eventId, message: 'Event ID copied', error: false });
+      setAuditCopyFeedback({
+        eventId,
+        message: 'Event ID copied',
+        error: false,
+      });
     } catch {
-      setAuditCopyFeedback({ eventId, message: 'Could not copy event ID', error: true });
+      setAuditCopyFeedback({
+        eventId,
+        message: 'Could not copy event ID',
+        error: true,
+      });
     }
+
     window.setTimeout(() => setAuditCopyFeedback(null), 2500);
   };
 
@@ -189,6 +213,7 @@ export function AdminDashboard() {
                 {resortStatusFeedback.message}
               </div>
             )}
+
             <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
               <KpiCard
                 label="Portfolio Properties"
@@ -219,13 +244,12 @@ export function AdminDashboard() {
               />
             </div>
 
-            {/* Tabs */}
             <div className="mt-8 flex flex-wrap gap-2">
               {[
                 { id: 'resorts', label: `Resorts (${data.resorts.length})` },
                 { id: 'users', label: `Users & RBAC (${data.users.length})` },
                 { id: 'ledger', label: `Global Ledger (${data.recentBookings.length})` },
-                { id: 'audit', label: `Audit Logs & DB Health` },
+                { id: 'audit', label: 'Audit Logs & DB Health' },
               ].map((t) => (
                 <button
                   key={t.id}
@@ -244,52 +268,67 @@ export function AdminDashboard() {
             {tab === 'resorts' && (
               <div className="mt-6 grid gap-6 lg:grid-cols-12">
                 <div className="space-y-4 lg:col-span-7">
-                  {data.resorts.map((r) => (
-                    <div
-                      key={r._id}
-                      className="flex flex-wrap items-center justify-between gap-4 rounded-3xl border border-stone-200 bg-white p-5 shadow-xs"
-                    >
-                      <div className="flex items-center gap-4">
-                        <img
-                          src={r.heroImage}
-                          alt={r.name}
-                          className="h-16 w-20 rounded-2xl object-cover"
-                        />
-                        <div>
-                          <div className="flex items-center gap-2">
-                            <h3 className="font-serif-display text-lg font-bold text-[#0F2926]">
-                              {r.name}
-                            </h3>
-                            <StatusBadge status={r.status} />
-                          </div>
-                          <p className="text-xs text-stone-500">
-                            {r.location}, {r.country}
-                          </p>
-                        </div>
-                      </div>
+                  <input
+                    type="search"
+                    value={resortSearch}
+                    onChange={(event) => setResortSearch(event.target.value)}
+                    placeholder="Search resorts by name"
+                    aria-label="Search resorts by name"
+                    className="w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2.5 text-sm"
+                  />
 
-                      <select
-                        value={r.status}
-                        onChange={(e) => {
-                          const requestedStatus = e.target.value as Resort['status'];
-                          if (requestedStatus !== r.status) {
-                            setResortStatusFeedback(null);
-                            setPendingResortStatus({
-                              id: r._id,
-                              name: r.name,
-                              currentStatus: r.status,
-                              requestedStatus,
-                            });
-                          }
-                        }}
-                        className="rounded-full border border-stone-300 bg-[#FAF8F5] px-3 py-1.5 text-xs font-semibold text-[#0F2926]"
+                  {filteredResorts.length === 0 ? (
+                    <p className="rounded-2xl border border-stone-200 bg-white px-5 py-8 text-center text-sm text-stone-500">
+                      No resorts match “{resortSearch}”.
+                    </p>
+                  ) : (
+                    filteredResorts.map((r) => (
+                      <div
+                        key={r._id}
+                        className="flex flex-wrap items-center justify-between gap-4 rounded-3xl border border-stone-200 bg-white p-5 shadow-xs"
                       >
-                        <option value="active">Active</option>
-                        <option value="maintenance">Maintenance</option>
-                        <option value="archived">Archived</option>
-                      </select>
-                    </div>
-                  ))}
+                        <div className="flex items-center gap-4">
+                          <img
+                            src={r.heroImage}
+                            alt={r.name}
+                            className="h-16 w-20 rounded-2xl object-cover"
+                          />
+                          <div>
+                            <div className="flex items-center gap-2">
+                              <h3 className="font-serif-display text-lg font-bold text-[#0F2926]">
+                                {r.name}
+                              </h3>
+                              <StatusBadge status={r.status} />
+                            </div>
+                            <p className="text-xs text-stone-500">
+                              {r.location}, {r.country}
+                            </p>
+                          </div>
+                        </div>
+
+                        <select
+                          value={r.status}
+                          onChange={(e) => {
+                            const requestedStatus = e.target.value as Resort['status'];
+                            if (requestedStatus !== r.status) {
+                              setResortStatusFeedback(null);
+                              setPendingResortStatus({
+                                id: r._id,
+                                name: r.name,
+                                currentStatus: r.status,
+                                requestedStatus,
+                              });
+                            }
+                          }}
+                          className="rounded-full border border-stone-300 bg-[#FAF8F5] px-3 py-1.5 text-xs font-semibold text-[#0F2926]"
+                        >
+                          <option value="active">Active</option>
+                          <option value="maintenance">Maintenance</option>
+                          <option value="archived">Archived</option>
+                        </select>
+                      </div>
+                    ))
+                  )}
                 </div>
 
                 <div className="rounded-3xl border border-stone-200 bg-white p-6 shadow-xs lg:col-span-5">
@@ -523,6 +562,7 @@ export function AdminDashboard() {
                 </div>
               </div>
             )}
+
             {pendingResortStatus && (
               <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
                 <section
@@ -531,7 +571,10 @@ export function AdminDashboard() {
                   aria-labelledby="resort-status-dialog-title"
                   className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl"
                 >
-                  <h2 id="resort-status-dialog-title" className="font-serif-display text-xl font-bold text-[#0F2926]">
+                  <h2
+                    id="resort-status-dialog-title"
+                    className="font-serif-display text-xl font-bold text-[#0F2926]"
+                  >
                     Confirm resort status change
                   </h2>
                   <p className="mt-3 text-sm text-stone-700">
@@ -566,3 +609,4 @@ export function AdminDashboard() {
     </DashboardShell>
   );
 }
+  
