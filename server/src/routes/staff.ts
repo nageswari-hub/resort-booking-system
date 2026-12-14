@@ -4,6 +4,7 @@ import { Booking } from '../models/Booking.js';
 import { Room } from '../models/Room.js';
 import { ServiceRequest } from '../models/ServiceRequest.js';
 import { Resort } from '../models/Resort.js';
+import { User } from '../models/User.js';
 import { asyncHandler, AppError } from '../middleware/errorHandler.js';
 import { getScopedResortId, requireAuth, requireRole } from '../middleware/auth.js';
 import { validateBody } from '../middleware/validate.js';
@@ -18,7 +19,9 @@ const updateRoomStatusSchema = z.object({
 });
 
 const updateTicketSchema = z.object({
-  status: z.enum(['open', 'in_progress', 'resolved']),
+  status: z.enum(['open', 'in_progress', 'resolved']).optional(),
+  assignedTo: z.string().optional().nullable(),
+  priority: z.enum(['low', 'normal', 'high', 'urgent']).optional(),
 });
 
 router.get(
@@ -33,6 +36,11 @@ router.get(
     const search = (req.query.search as string)?.trim() || '';
     const statusFilter = (req.query.status as string) || '';
     const viewFilter = (req.query.view as string) || ''; // 'arrivals', 'in-house', 'departures'
+
+    // Ticket filters
+    const ticketAssigneeFilter = (req.query.ticketAssignee as string) || '';
+    const ticketPriorityFilter = (req.query.ticketPriority as string) || '';
+    const ticketStatusFilter = (req.query.ticketStatus as string) || '';
 
     // Build booking query (without search - we'll filter search in memory after populate)
     const bookingQuery: Record<string, unknown> = { ...resortFilter };
@@ -66,7 +74,21 @@ router.get(
       searchFilter = { bookingCode: searchRegex, fullName: searchRegex };
     }
 
-    const [resorts, bookings, rooms, tickets] = await Promise.all([
+    // Build ticket query
+    const ticketQuery: Record<string, unknown> = { ...resortFilter };
+    if (ticketAssigneeFilter) {
+      ticketQuery.assignedTo = ticketAssigneeFilter;
+    }
+    if (ticketPriorityFilter && ['low', 'normal', 'high', 'urgent'].includes(ticketPriorityFilter)) {
+      ticketQuery.priority = ticketPriorityFilter;
+    }
+    if (ticketStatusFilter && ['open', 'in_progress', 'resolved'].includes(ticketStatusFilter)) {
+      ticketQuery.status = ticketStatusFilter;
+    }
+
+    const staffResortFilter = resortId ? { assignedResortId: resortId } : {};
+
+    const [resorts, bookings, rooms, tickets, staffUsers] = await Promise.all([
       Resort.find({ status: { $ne: 'archived' } }).select('name location').lean(),
       Booking.find(bookingQuery)
         .populate('guestId', 'fullName email phone')
@@ -74,20 +96,25 @@ router.get(
         .populate('roomId', 'roomNumber floor housekeepingStatus')
         .populate('resortId', 'name')
         .sort({ checkIn: 1 })
-        .limit(200) // Increase limit to allow for in-memory filtering
+        .limit(200)
         .lean(),
       Room.find({ ...resortFilter, isActive: true })
         .populate('roomTypeId', 'name category basePrice')
         .populate('resortId', 'name')
         .sort({ roomNumber: 1 })
         .lean(),
-      ServiceRequest.find(resortFilter)
+      ServiceRequest.find(ticketQuery)
         .populate('guestId', 'fullName email')
         .populate('bookingId', 'bookingCode')
         .populate('roomId', 'roomNumber')
         .populate('resortId', 'name')
+        .populate('assignedTo', 'fullName email')
         .sort({ createdAt: -1 })
         .limit(60)
+        .lean(),
+      User.find({ ...staffResortFilter, role: 'staff', isActive: true })
+        .select('fullName email')
+        .sort({ fullName: 1 })
         .lean(),
     ]);
 
@@ -113,10 +140,14 @@ router.get(
       bookings: filteredBookings,
       rooms,
       tickets,
+      staffUsers,
       appliedFilters: {
         search,
         status: statusFilter,
         view: viewFilter,
+        ticketAssignee: ticketAssigneeFilter,
+        ticketPriority: ticketPriorityFilter,
+        ticketStatus: ticketStatusFilter,
       },
     });
   })
@@ -212,25 +243,73 @@ router.patch(
   '/tickets/:id',
   validateBody(updateTicketSchema),
   asyncHandler(async (req, res) => {
+    const { status, assignedTo, priority } = req.body;
+
+    // Fetch current ticket for audit comparison
+    const currentTicket = await ServiceRequest.findById(req.params.id);
+    if (!currentTicket) throw new AppError(404, 'Service ticket not found.');
+
+    const updateData: Record<string, unknown> = {};
+    const auditDetails: string[] = [];
+
+    if (status !== undefined && status !== currentTicket.status) {
+      updateData.status = status;
+      auditDetails.push(`status: ${currentTicket.status} -> ${status}`);
+    }
+
+    if (assignedTo !== undefined) {
+      // Validate assignedTo is a valid staff user if provided
+      if (assignedTo !== null) {
+        const assignee = await User.findById(assignedTo);
+        if (!assignee || assignee.role !== 'staff' || !assignee.isActive) {
+          throw new AppError(400, 'Invalid staff assignee.');
+        }
+        // Ensure assignee is assigned to the same resort (or admin can override)
+        const ticketResortId = currentTicket.resortId?._id
+          ? currentTicket.resortId._id.toString()
+          : currentTicket.resortId?.toString();
+        if (req.user!.role !== 'admin' && ticketResortId !== assignee.assignedResortId?.toString()) {
+          throw new AppError(403, 'Cannot assign ticket to staff from a different resort.');
+        }
+      }
+      updateData.assignedTo = assignedTo;
+      const prevAssignee = currentTicket.assignedTo
+        ? (await User.findById(currentTicket.assignedTo).select('fullName'))?.fullName || 'Unknown'
+        : 'Unassigned';
+      const newAssignee = assignedTo
+        ? (await User.findById(assignedTo).select('fullName'))?.fullName || 'Unknown'
+        : 'Unassigned';
+      auditDetails.push(`assignee: ${prevAssignee} -> ${newAssignee}`);
+    }
+
+    if (priority !== undefined && priority !== currentTicket.priority) {
+      updateData.priority = priority;
+      auditDetails.push(`priority: ${currentTicket.priority} -> ${priority}`);
+    }
+
     const ticket = await ServiceRequest.findByIdAndUpdate(
       req.params.id,
-      { status: req.body.status, assignedTo: req.user!.userId },
+      updateData,
       { new: true }
     )
       .populate('guestId', 'fullName email')
       .populate('bookingId', 'bookingCode')
       .populate('roomId', 'roomNumber')
+      .populate('assignedTo', 'fullName email')
+      .populate('resortId', 'name')
       .lean();
 
     if (!ticket) throw new AppError(404, 'Service ticket not found.');
 
-    await recordAudit({
-      req,
-      action: 'SERVICE_TICKET_UPDATED',
-      entityType: 'ServiceRequest',
-      entityId: ticket._id.toString(),
-      details: `Ticket "${ticket.title}" -> ${req.body.status}`,
-    });
+    if (auditDetails.length > 0) {
+      await recordAudit({
+        req,
+        action: 'SERVICE_TICKET_UPDATED',
+        entityType: 'ServiceRequest',
+        entityId: ticket._id.toString(),
+        details: `Ticket "${ticket.title}" - ${auditDetails.join(', ')}`,
+      });
+    }
 
     res.json({ ticket });
   })

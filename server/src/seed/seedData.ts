@@ -238,6 +238,14 @@ export async function seedDatabase(forceReset = false): Promise<{ seeded: boolea
       phone: '+960 555 0144',
     },
     {
+      fullName: 'Sarah Chen',
+      email: 'staff2@aurelia.com',
+      passwordHash,
+      role: 'staff',
+      assignedResortId: maldives._id,
+      phone: '+960 555 0145',
+    },
+    {
       fullName: 'Sophia Laurent',
       email: 'manager@aurelia.com',
       passwordHash,
@@ -255,7 +263,7 @@ export async function seedDatabase(forceReset = false): Promise<{ seeded: boolea
     },
   ]);
 
-  const [guestUser, staffUser, managerUser, adminUser] = users;
+  const [guestUser, staffUser, staffUser2, managerUser, adminUser] = users;
   const now = new Date();
 
   await PricingRule.insertMany([
