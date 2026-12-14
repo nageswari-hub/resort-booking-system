@@ -1,0 +1,17 @@
+{
+  "name": "resort-booking-platform",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Multi-dashboard Resort Booking Platform backed by MongoDB Atlas",
+  "scripts": {
+    "install:all": "npm install && npm --prefix server install && npm --prefix client install",
+    "dev": "concurrently -n API,WEB -c cyan,magenta \"npm --prefix server run dev\" \"npm --prefix client run dev\"",
+    "dev:demo": "concurrently -n API-DEMO,WEB -c green,magenta \"npm --prefix server run dev:demo\" \"npm --prefix client run dev\"",
+    "seed": "npm --prefix server run seed",
+    "test": "npm --prefix server test",
+    "build": "npm --prefix server run build && npm --prefix client run build"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2"
+  }
+}

@@ -1,0 +1,390 @@
+import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
+import {
+  CalendarCheck,
+  ConciergeBell,
+  CreditCard,
+  Plus,
+  Sparkles,
+  XCircle,
+} from 'lucide-react';
+import { DashboardShell } from '../components/DashboardShell';
+import { KpiCard } from '../components/KpiCard';
+import { StatusBadge } from '../components/StatusBadge';
+import { useAuth } from '../context/AuthContext';
+import { apiRequest } from '../lib/api';
+import { formatCurrencyExact, formatDateShort } from '../lib/format';
+import { Booking, ServiceRequestItem } from '../types';
+
+export function GuestDashboard() {
+  const { user } = useAuth();
+  const [bookings, setBookings] = useState<Booking[]>([]);
+  const [requests, setRequests] = useState<ServiceRequestItem[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+
+  // Concierge Request Form state
+  const [activeBookingId, setActiveBookingId] = useState('');
+  const [category, setCategory] = useState<'concierge' | 'housekeeping' | 'dining' | 'spa' | 'maintenance'>('concierge');
+  const [title, setTitle] = useState('');
+  const [notes, setNotes] = useState('');
+  const [priority, setPriority] = useState<'low' | 'normal' | 'high' | 'urgent'>('normal');
+  const [submittingReq, setSubmittingReq] = useState(false);
+
+  const loadData = async () => {
+    setLoading(true);
+    try {
+      const [bRes, rRes] = await Promise.all([
+        apiRequest<{ bookings: Booking[] }>('/bookings/my'),
+        apiRequest<{ requests: ServiceRequestItem[] }>('/guest-services'),
+      ]);
+      setBookings(bRes.bookings);
+      setRequests(rRes.requests);
+      const firstActive = bRes.bookings.find((b) => b.status !== 'cancelled');
+      if (firstActive && !activeBookingId) {
+        setActiveBookingId(firstActive._id);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to load guest portal');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadData();
+  }, []);
+
+  const handleCancelBooking = async (bookingId: string) => {
+    if (!confirm('Cancel this reservation and process a full refund?')) return;
+    try {
+      await apiRequest(`/bookings/${bookingId}/cancel`, { method: 'POST' });
+      await loadData();
+    } catch (err) {
+      alert(err instanceof Error ? err.message : 'Cancellation failed');
+    }
+  };
+
+  const handleCreateServiceRequest = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeBookingId) return;
+    setSubmittingReq(true);
+    try {
+      await apiRequest('/guest-services', {
+        method: 'POST',
+        body: JSON.stringify({
+          bookingId: activeBookingId,
+          category,
+          title,
+          notes,
+          priority,
+        }),
+      });
+      setTitle('');
+      setNotes('');
+      await loadData();
+    } catch (err) {
+      alert(err instanceof Error ? err.message : 'Could not submit request');
+    } finally {
+      setSubmittingReq(false);
+    }
+  };
+
+  const activeStays = bookings.filter((b) => ['confirmed', 'checked_in'].includes(b.status));
+  const totalSpend = bookings
+    .filter((b) => b.status !== 'cancelled')
+    .reduce((sum, b) => sum + b.pricingBreakdown.totalAmount, 0);
+  const totalNights = bookings
+    .filter((b) => b.status !== 'cancelled')
+    .reduce((sum, b) => sum + b.nights, 0);
+
+  return (
+    <DashboardShell
+      badge="Dashboard 1 • Guest Portal"
+      title={`Welcome, ${user?.fullName || 'Guest'}`}
+      subtitle="Manage your resort reservations, digital itineraries, and personal concierge requests."
+      actions={
+        <Link
+          to="/"
+          className="inline-flex items-center gap-2 rounded-full bg-[#0F2926] px-5 py-2.5 text-xs font-semibold text-white hover:bg-[#173D38]"
+        >
+          <Plus className="h-4 w-4" />
+          Book New Stay
+        </Link>
+      }
+    >
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <KpiCard
+          label="Active & Upcoming Stays"
+          value={activeStays.length}
+          subtitle="Confirmed or checked-in"
+          icon={<CalendarCheck className="h-5 w-5" />}
+        />
+        <KpiCard
+          label="Total Nights Reserved"
+          value={totalNights}
+          subtitle="Across Aurelia portfolio"
+          icon={<Sparkles className="h-5 w-5" />}
+          accent="gold"
+        />
+        <KpiCard
+          label="Total Stay Value"
+          value={formatCurrencyExact(totalSpend)}
+          subtitle="Excluding refunded stays"
+          icon={<CreditCard className="h-5 w-5" />}
+          accent="slate"
+        />
+        <KpiCard
+          label="Concierge Requests"
+          value={requests.filter((r) => r.status !== 'resolved').length}
+          subtitle="Open or in progress"
+          icon={<ConciergeBell className="h-5 w-5" />}
+          accent="rose"
+        />
+      </div>
+
+      {error && (
+        <div className="mt-6 rounded-2xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-700">
+          {error}
+        </div>
+      )}
+
+      <div className="mt-8 grid gap-8 lg:grid-cols-12">
+        {/* Left: Reservations List */}
+        <div className="space-y-4 lg:col-span-7">
+          <h2 className="font-serif-display text-2xl font-bold text-[#0F2926]">
+            Your Reservations
+          </h2>
+
+          {loading ? (
+            <div className="h-48 animate-pulse rounded-2xl bg-stone-200/70" />
+          ) : bookings.length === 0 ? (
+            <div className="rounded-3xl border border-stone-200 bg-white p-10 text-center">
+              <p className="text-stone-600">You don&apos;t have any reservations yet.</p>
+              <Link
+                to="/"
+                className="mt-4 inline-block rounded-full bg-[#0F2926] px-5 py-2 text-xs font-semibold text-white"
+              >
+                Explore Resorts
+              </Link>
+            </div>
+          ) : (
+            bookings.map((b) => (
+              <div
+                key={b._id}
+                className="overflow-hidden rounded-3xl border border-stone-200 bg-white p-5 shadow-xs"
+              >
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono text-xs font-bold text-[#9E7840]">
+                        {b.bookingCode}
+                      </span>
+                      <StatusBadge status={b.status} />
+                      <StatusBadge status={b.paymentStatus} />
+                    </div>
+                    <h3 className="mt-1.5 font-serif-display text-xl font-bold text-[#0F2926]">
+                      {b.resortId?.name}
+                    </h3>
+                    <p className="text-sm font-medium text-stone-700">
+                      {b.roomTypeId?.name} • Unit {b.roomId?.roomNumber}
+                    </p>
+                  </div>
+                  <div className="text-right">
+                    <p className="text-lg font-bold text-[#0F2926]">
+                      {formatCurrencyExact(b.pricingBreakdown.totalAmount)}
+                    </p>
+                    <p className="text-xs text-stone-500">{b.nights} nights incl. tax</p>
+                  </div>
+                </div>
+
+                <div className="mt-4 grid grid-cols-2 gap-3 rounded-2xl bg-[#FAF8F5] p-3.5 text-xs text-stone-700 sm:grid-cols-3">
+                  <div>
+                    <span className="block text-[10px] uppercase tracking-wider text-stone-400">
+                      Check-In
+                    </span>
+                    <strong>{formatDateShort(b.checkIn)}</strong>
+                  </div>
+                  <div>
+                    <span className="block text-[10px] uppercase tracking-wider text-stone-400">
+                      Check-Out
+                    </span>
+                    <strong>{formatDateShort(b.checkOut)}</strong>
+                  </div>
+                  <div>
+                    <span className="block text-[10px] uppercase tracking-wider text-stone-400">
+                      Guests
+                    </span>
+                    <strong>{b.guestsCount} Guests</strong>
+                  </div>
+                </div>
+
+                {b.addOns.length > 0 && (
+                  <div className="mt-3 flex flex-wrap gap-1.5">
+                    {b.addOns.map((a) => (
+                      <span
+                        key={a.code}
+                        className="rounded-full bg-amber-50 px-2.5 py-0.5 text-[11px] font-medium text-amber-800"
+                      >
+                        + {a.name}
+                      </span>
+                    ))}
+                  </div>
+                )}
+
+                {b.specialRequests && (
+                  <p className="mt-2.5 text-xs italic text-stone-500">
+                    Note: &ldquo;{b.specialRequests}&rdquo;
+                  </p>
+                )}
+
+                {b.status === 'confirmed' && (
+                  <div className="mt-4 flex justify-end border-t border-stone-100 pt-3">
+                    <button
+                      onClick={() => handleCancelBooking(b._id)}
+                      className="inline-flex items-center gap-1.5 rounded-full border border-rose-200 bg-rose-50 px-3.5 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100 cursor-pointer"
+                    >
+                      <XCircle className="h-3.5 w-3.5" />
+                      Cancel Reservation
+                    </button>
+                  </div>
+                )}
+              </div>
+            ))
+          )}
+        </div>
+
+        {/* Right: Concierge & Service Requests */}
+        <div className="space-y-6 lg:col-span-5">
+          <div className="rounded-3xl border border-stone-200 bg-white p-6 shadow-xs">
+            <h2 className="font-serif-display text-xl font-bold text-[#0F2926]">
+              Request Concierge or Housekeeping
+            </h2>
+            <p className="mt-1 text-xs text-stone-600">
+              Send a live request directly to the Front-Desk & Resort Operations team.
+            </p>
+
+            <form onSubmit={handleCreateServiceRequest} className="mt-4 space-y-3.5">
+              <div>
+                <label className="block text-xs font-semibold uppercase tracking-wider text-stone-500">
+                  Reservation
+                </label>
+                <select
+                  value={activeBookingId}
+                  onChange={(e) => setActiveBookingId(e.target.value)}
+                  required
+                  className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2 text-sm focus:border-[#0F2926] focus:outline-none"
+                >
+                  <option value="">Select active stay...</option>
+                  {bookings
+                    .filter((b) => b.status !== 'cancelled')
+                    .map((b) => (
+                      <option key={b._id} value={b._id}>
+                        {b.bookingCode} — {b.resortId?.name} (Unit {b.roomId?.roomNumber})
+                      </option>
+                    ))}
+                </select>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold uppercase tracking-wider text-stone-500">
+                    Category
+                  </label>
+                  <select
+                    value={category}
+                    onChange={(e) => setCategory(e.target.value as typeof category)}
+                    className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2 text-sm"
+                  >
+                    <option value="concierge">Concierge</option>
+                    <option value="housekeeping">Housekeeping</option>
+                    <option value="spa">Spa & Wellness</option>
+                    <option value="dining">In-Villa Dining</option>
+                    <option value="maintenance">Maintenance</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold uppercase tracking-wider text-stone-500">
+                    Priority
+                  </label>
+                  <select
+                    value={priority}
+                    onChange={(e) => setPriority(e.target.value as typeof priority)}
+                    className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2 text-sm"
+                  >
+                    <option value="normal">Normal</option>
+                    <option value="high">High</option>
+                    <option value="urgent">Urgent</option>
+                    <option value="low">Low</option>
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold uppercase tracking-wider text-stone-500">
+                  Request Title
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={title}
+                  onChange={(e) => setTitle(e.target.value)}
+                  placeholder="e.g., Sunset Yacht Charter or Extra Pillows"
+                  className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2 text-sm focus:border-[#0F2926] focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold uppercase tracking-wider text-stone-500">
+                  Details
+                </label>
+                <textarea
+                  rows={2}
+                  value={notes}
+                  onChange={(e) => setNotes(e.target.value)}
+                  placeholder="Preferred time or special instructions..."
+                  className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2 text-sm focus:border-[#0F2926] focus:outline-none"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={submittingReq || !activeBookingId}
+                className="w-full rounded-full bg-[#0F2926] py-2.5 text-sm font-semibold text-white hover:bg-[#173D38] disabled:opacity-50 cursor-pointer"
+              >
+                {submittingReq ? 'Sending to Front Desk...' : 'Submit Service Request'}
+              </button>
+            </form>
+          </div>
+
+          <div className="rounded-3xl border border-stone-200 bg-white p-6 shadow-xs">
+            <h3 className="font-serif-display text-lg font-bold text-[#0F2926]">
+              Your Service Tickets
+            </h3>
+            <div className="mt-4 space-y-3">
+              {requests.length === 0 ? (
+                <p className="text-xs text-stone-500">No service requests submitted yet.</p>
+              ) : (
+                requests.map((r) => (
+                  <div
+                    key={r._id}
+                    className="rounded-2xl border border-stone-200 bg-[#FAF8F5] p-3.5"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-semibold uppercase tracking-wider text-[#9E7840]">
+                        {r.category} • {r.bookingId?.bookingCode}
+                      </span>
+                      <StatusBadge status={r.status} />
+                    </div>
+                    <p className="mt-1 text-sm font-semibold text-[#0F2926]">{r.title}</p>
+                    {r.notes && <p className="mt-0.5 text-xs text-stone-600">{r.notes}</p>}
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+    </DashboardShell>
+  );
+}

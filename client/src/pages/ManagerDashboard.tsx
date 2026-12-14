@@ -1,0 +1,458 @@
+import { useEffect, useState } from 'react';
+import {
+  BarChart3,
+  BedDouble,
+  DollarSign,
+  Percent,
+  Plus,
+  Sparkles,
+  Tag,
+} from 'lucide-react';
+import { DashboardShell } from '../components/DashboardShell';
+import { KpiCard } from '../components/KpiCard';
+import { StatusBadge } from '../components/StatusBadge';
+import { apiRequest } from '../lib/api';
+import { formatCurrencyExact, formatDateShort, toDateInputValue } from '../lib/format';
+import { PricingRuleItem, RoomType, RoomUnit } from '../types';
+
+interface ManagerResponse {
+  activeResortId: string | null;
+  resorts: Array<{ _id: string; name: string; location: string }>;
+  analytics: {
+    kpis: {
+      totalRooms: number;
+      occupancyRate: number;
+      adr: number;
+      revPar: number;
+      totalRevenue: number;
+      roomRevenue: number;
+      addOnsRevenue: number;
+      totalBookings: number;
+      totalNightsSold: number;
+      openServiceTickets: number;
+    };
+    roomCountByStatus: Record<string, number>;
+    revenueByCategory: Array<{ _id: string; category: string; revenue: number; bookings: number; nights: number }>;
+    bookingStatusBreakdown: Array<{ _id: string; count: number; revenue: number }>;
+  };
+  roomTypes: RoomType[];
+  rooms: RoomUnit[];
+  pricingRules: PricingRuleItem[];
+}
+
+export function ManagerDashboard() {
+  const [data, setData] = useState<ManagerResponse | null>(null);
+  const [selectedResortId, setSelectedResortId] = useState('');
+  const [loading, setLoading] = useState(true);
+
+  // Pricing rule form
+  const [ruleTitle, setRuleTitle] = useState('');
+  const [ruleStart, setRuleStart] = useState(toDateInputValue(1));
+  const [ruleEnd, setRuleEnd] = useState(toDateInputValue(15));
+  const [multiplier, setMultiplier] = useState('1.15');
+  const [fixedAdj, setFixedAdj] = useState('0');
+
+  // Add room unit form
+  const [newRoomNum, setNewRoomNum] = useState('');
+  const [newRoomTypeId, setNewRoomTypeId] = useState('');
+  const [newRoomFloor, setNewRoomFloor] = useState('2');
+
+  const loadAnalytics = async (resortId = selectedResortId) => {
+    setLoading(true);
+    try {
+      const qs = resortId ? `?resortId=${resortId}` : '';
+      const res = await apiRequest<ManagerResponse>(`/manager/analytics${qs}`);
+      setData(res);
+      if (!selectedResortId && res.activeResortId) {
+        setSelectedResortId(res.activeResortId);
+      }
+      if (res.roomTypes.length > 0 && !newRoomTypeId) {
+        setNewRoomTypeId(res.roomTypes[0]._id);
+      }
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadAnalytics();
+  }, []);
+
+  const handleCreateRule = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const targetResort = selectedResortId || data?.resorts[0]?._id;
+    if (!targetResort) return;
+
+    await apiRequest('/manager/pricing-rules', {
+      method: 'POST',
+      body: JSON.stringify({
+        resortId: targetResort,
+        title: ruleTitle,
+        startDate: ruleStart,
+        endDate: ruleEnd,
+        multiplier: Number(multiplier),
+        fixedAdjustment: Number(fixedAdj),
+      }),
+    });
+    setRuleTitle('');
+    await loadAnalytics(selectedResortId);
+  };
+
+  const handleToggleRule = async (id: string) => {
+    await apiRequest(`/manager/pricing-rules/${id}/toggle`, { method: 'PATCH' });
+    await loadAnalytics(selectedResortId);
+  };
+
+  const handleBumpRate = async (rt: RoomType, delta: number) => {
+    await apiRequest(`/manager/room-types/${rt._id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ basePrice: Math.max(100, rt.basePrice + delta) }),
+    });
+    await loadAnalytics(selectedResortId);
+  };
+
+  const handleAddRoomUnit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const targetResort = selectedResortId || data?.resorts[0]?._id;
+    if (!targetResort || !newRoomTypeId) return;
+
+    await apiRequest('/manager/rooms', {
+      method: 'POST',
+      body: JSON.stringify({
+        resortId: targetResort,
+        roomTypeId: newRoomTypeId,
+        roomNumber: newRoomNum,
+        floor: Number(newRoomFloor),
+      }),
+    });
+    setNewRoomNum('');
+    await loadAnalytics(selectedResortId);
+  };
+
+  const kpis = data?.analytics.kpis;
+  const maxCatRevenue = Math.max(
+    1,
+    ...(data?.analytics.revenueByCategory.map((c) => c.revenue) || [1])
+  );
+
+  return (
+    <DashboardShell
+      badge="Dashboard 3 • Property Manager & Revenue"
+      title="Revenue Intelligence & Inventory"
+      subtitle="Monitor live MongoDB Atlas aggregation metrics, room category yield, and seasonal pricing rules."
+      actions={
+        data?.resorts && (
+          <select
+            value={selectedResortId}
+            onChange={(e) => {
+              setSelectedResortId(e.target.value);
+              loadAnalytics(e.target.value);
+            }}
+            className="rounded-full border border-stone-300 bg-white px-4 py-2 text-xs font-semibold text-[#0F2926]"
+          >
+            <option value="">Portfolio Overview (All Resorts)</option>
+            {data.resorts.map((r) => (
+              <option key={r._id} value={r._id}>
+                {r.name} ({r.location})
+              </option>
+            ))}
+          </select>
+        )
+      }
+    >
+      {loading && !data ? (
+        <div className="h-64 animate-pulse rounded-3xl bg-stone-200/70" />
+      ) : (
+        <>
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <KpiCard
+              label="Total Revenue"
+              value={formatCurrencyExact(kpis?.totalRevenue || 0)}
+              subtitle={`${kpis?.totalBookings || 0} confirmed/active stays`}
+              icon={<DollarSign className="h-5 w-5" />}
+            />
+            <KpiCard
+              label="Occupancy Rate"
+              value={`${kpis?.occupancyRate || 0}%`}
+              subtitle={`${kpis?.totalRooms || 0} active room units`}
+              icon={<Percent className="h-5 w-5" />}
+              accent="gold"
+            />
+            <KpiCard
+              label="ADR (Avg Daily Rate)"
+              value={formatCurrencyExact(kpis?.adr || 0)}
+              subtitle={`${kpis?.totalNightsSold || 0} room nights sold`}
+              icon={<BarChart3 className="h-5 w-5" />}
+              accent="slate"
+            />
+            <KpiCard
+              label="RevPAR"
+              value={formatCurrencyExact(kpis?.revPar || 0)}
+              subtitle="Revenue per available room"
+              icon={<Sparkles className="h-5 w-5" />}
+              accent="rose"
+            />
+          </div>
+
+          {/* Analytics Visual Charts */}
+          <div className="mt-8 grid gap-6 lg:grid-cols-12">
+            <div className="rounded-3xl border border-stone-200 bg-white p-6 shadow-xs lg:col-span-7">
+              <h2 className="font-serif-display text-xl font-bold text-[#0F2926]">
+                Revenue by Suite & Villa Category
+              </h2>
+              <p className="mt-1 text-xs text-stone-500">
+                Computed live via MongoDB `$lookup` & `$group` aggregation pipeline
+              </p>
+
+              <div className="mt-6 space-y-4">
+                {data?.analytics.revenueByCategory.length === 0 ? (
+                  <p className="text-sm text-stone-500">No revenue records for this selection.</p>
+                ) : (
+                  data?.analytics.revenueByCategory.map((item) => {
+                    const pct = Math.round((item.revenue / maxCatRevenue) * 100);
+                    return (
+                      <div key={item._id}>
+                        <div className="flex items-center justify-between text-xs font-semibold">
+                          <span className="text-[#0F2926]">
+                            {item._id}{' '}
+                            <span className="font-normal text-stone-500">
+                              ({item.bookings} bookings • {item.nights} nights)
+                            </span>
+                          </span>
+                          <span className="text-[#0F2926]">
+                            {formatCurrencyExact(item.revenue)}
+                          </span>
+                        </div>
+                        <div className="mt-1.5 h-3 w-full overflow-hidden rounded-full bg-[#FAF8F5]">
+                          <div
+                            className="h-full rounded-full bg-gradient-to-r from-[#0F2926] to-[#C59B5F]"
+                            style={{ width: `${pct}%` }}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+
+            <div className="rounded-3xl border border-stone-200 bg-white p-6 shadow-xs lg:col-span-5">
+              <h2 className="font-serif-display text-xl font-bold text-[#0F2926]">
+                Room Fleet & Booking Mix
+              </h2>
+              <div className="mt-5 grid grid-cols-2 gap-3">
+                {Object.entries(data?.analytics.roomCountByStatus || {}).map(([status, count]) => (
+                  <div
+                    key={status}
+                    className="flex items-center justify-between rounded-2xl border border-stone-100 bg-[#FAF8F5] px-3.5 py-2.5"
+                  >
+                    <StatusBadge status={status} />
+                    <span className="text-base font-bold text-[#0F2926]">{count}</span>
+                  </div>
+                ))}
+              </div>
+
+              <div className="mt-6 border-t border-stone-100 pt-4">
+                <p className="text-xs font-semibold uppercase tracking-wider text-stone-500">
+                  Booking Lifecycle Breakdown
+                </p>
+                <div className="mt-3 space-y-2">
+                  {data?.analytics.bookingStatusBreakdown.map((b) => (
+                    <div key={b._id} className="flex items-center justify-between text-xs">
+                      <StatusBadge status={b._id} />
+                      <span className="font-semibold text-stone-700">
+                        {b.count} stays ({formatCurrencyExact(b.revenue)})
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Inventory & Pricing Rules Management */}
+          <div className="mt-8 grid gap-6 lg:grid-cols-12">
+            {/* Room Categories & Units */}
+            <div className="rounded-3xl border border-stone-200 bg-white p-6 shadow-xs lg:col-span-6">
+              <div className="flex items-center justify-between">
+                <h2 className="font-serif-display text-xl font-bold text-[#0F2926]">
+                  Room Categories & Base Rates
+                </h2>
+                <BedDouble className="h-5 w-5 text-[#9E7840]" />
+              </div>
+
+              <div className="mt-4 space-y-3">
+                {data?.roomTypes.map((rt) => (
+                  <div
+                    key={rt._id}
+                    className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-stone-200 bg-[#FAF8F5] p-3.5"
+                  >
+                    <div>
+                      <p className="text-sm font-bold text-[#0F2926]">{rt.name}</p>
+                      <p className="text-xs text-stone-500">
+                        {rt.category} • Max {rt.maxGuests} guests
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        onClick={() => handleBumpRate(rt, -25)}
+                        className="rounded-full border border-stone-300 bg-white px-2.5 py-1 text-xs font-semibold hover:bg-stone-100 cursor-pointer"
+                      >
+                        -$25
+                      </button>
+                      <span className="min-w-[78px] text-center text-sm font-bold text-[#0F2926]">
+                        {formatCurrencyExact(rt.basePrice)}
+                      </span>
+                      <button
+                        onClick={() => handleBumpRate(rt, 25)}
+                        className="rounded-full border border-stone-300 bg-white px-2.5 py-1 text-xs font-semibold hover:bg-stone-100 cursor-pointer"
+                      >
+                        +$25
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              <form onSubmit={handleAddRoomUnit} className="mt-6 border-t border-stone-200 pt-4">
+                <p className="text-xs font-semibold uppercase tracking-wider text-stone-500">
+                  Add Physical Room Unit
+                </p>
+                <div className="mt-2.5 grid grid-cols-3 gap-2">
+                  <select
+                    value={newRoomTypeId}
+                    onChange={(e) => setNewRoomTypeId(e.target.value)}
+                    className="rounded-xl border border-stone-300 px-2.5 py-2 text-xs"
+                  >
+                    {data?.roomTypes.map((rt) => (
+                      <option key={rt._id} value={rt._id}>
+                        {rt.name}
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    type="text"
+                    required
+                    value={newRoomNum}
+                    onChange={(e) => setNewRoomNum(e.target.value)}
+                    placeholder="Unit # (e.g. 108)"
+                    className="rounded-xl border border-stone-300 px-3 py-2 text-xs"
+                  />
+                  <div className="flex gap-1.5">
+                    <input
+                      type="number"
+                      min={1}
+                      value={newRoomFloor}
+                      onChange={(e) => setNewRoomFloor(e.target.value)}
+                      className="w-16 rounded-xl border border-stone-300 px-2 py-2 text-xs"
+                    />
+                    <button
+                      type="submit"
+                      className="flex-1 rounded-xl bg-[#0F2926] px-3 py-2 text-xs font-semibold text-white hover:bg-[#173D38] cursor-pointer"
+                    >
+                      Add
+                    </button>
+                  </div>
+                </div>
+              </form>
+            </div>
+
+            {/* Seasonal Pricing Rules */}
+            <div className="rounded-3xl border border-stone-200 bg-white p-6 shadow-xs lg:col-span-6">
+              <div className="flex items-center justify-between">
+                <h2 className="font-serif-display text-xl font-bold text-[#0F2926]">
+                  Dynamic Seasonal Pricing Rules
+                </h2>
+                <Tag className="h-5 w-5 text-[#9E7840]" />
+              </div>
+
+              <form onSubmit={handleCreateRule} className="mt-4 grid grid-cols-2 gap-3">
+                <input
+                  type="text"
+                  required
+                  value={ruleTitle}
+                  onChange={(e) => setRuleTitle(e.target.value)}
+                  placeholder="Rule title (e.g., Summer Solstice)"
+                  className="col-span-2 rounded-xl border border-stone-300 px-3 py-2 text-xs"
+                />
+                <input
+                  type="date"
+                  required
+                  value={ruleStart}
+                  onChange={(e) => setRuleStart(e.target.value)}
+                  className="rounded-xl border border-stone-300 px-3 py-2 text-xs"
+                />
+                <input
+                  type="date"
+                  required
+                  value={ruleEnd}
+                  onChange={(e) => setRuleEnd(e.target.value)}
+                  className="rounded-xl border border-stone-300 px-3 py-2 text-xs"
+                />
+                <div>
+                  <label className="block text-[10px] font-semibold uppercase text-stone-500">
+                    Multiplier (e.g. 1.2)
+                  </label>
+                  <input
+                    type="number"
+                    step="0.05"
+                    min="0.5"
+                    max="3"
+                    value={multiplier}
+                    onChange={(e) => setMultiplier(e.target.value)}
+                    className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-semibold uppercase text-stone-500">
+                    Fixed +/- ($)
+                  </label>
+                  <input
+                    type="number"
+                    value={fixedAdj}
+                    onChange={(e) => setFixedAdj(e.target.value)}
+                    className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2 text-xs"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  className="col-span-2 inline-flex items-center justify-center gap-1.5 rounded-full bg-[#0F2926] py-2 text-xs font-semibold text-white hover:bg-[#173D38] cursor-pointer"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  Activate Seasonal Pricing Rule
+                </button>
+              </form>
+
+              <div className="mt-5 space-y-2.5">
+                {data?.pricingRules.map((rule) => (
+                  <div
+                    key={rule._id}
+                    className="flex items-center justify-between rounded-2xl border border-stone-200 bg-[#FAF8F5] px-4 py-3"
+                  >
+                    <div>
+                      <p className="text-xs font-bold text-[#0F2926]">{rule.title}</p>
+                      <p className="text-[11px] text-stone-500">
+                        {formatDateShort(rule.startDate)} → {formatDateShort(rule.endDate)} • ×
+                        {rule.multiplier} {rule.fixedAdjustment ? `+$${rule.fixedAdjustment}` : ''}
+                      </p>
+                    </div>
+                    <button
+                      onClick={() => handleToggleRule(rule._id)}
+                      className={`rounded-full px-3 py-1 text-[11px] font-semibold cursor-pointer ${
+                        rule.active
+                          ? 'bg-emerald-100 text-emerald-800'
+                          : 'bg-stone-200 text-stone-600'
+                      }`}
+                    >
+                      {rule.active ? 'Active' : 'Paused'}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        </>
+      )}
+    </DashboardShell>
+  );
+}
