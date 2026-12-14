@@ -195,6 +195,100 @@ describe('Resort Booking Platform API', () => {
     );
   });
 
+  it('creates a room category and enforces validation, duplicates, auth, and resort ownership', async () => {
+    const analyticsRes = await request(app)
+      .get('/api/manager/analytics')
+      .set('Authorization', `Bearer ${managerToken}`);
+    expect(analyticsRes.status).toBe(200);
+    const assignedResortId = analyticsRes.body.activeResortId;
+    const otherResort = analyticsRes.body.resorts.find(
+      (r: { _id: string }) => r._id !== assignedResortId
+    );
+
+    // Unauthorized access (no token & guest role)
+    const unauthRes = await request(app).post('/api/manager/room-types').send({
+      name: 'Unauth Suite',
+      category: 'suite',
+      description: 'Should not be created without auth',
+      basePrice: 200,
+      maxGuests: 2,
+    });
+    expect(unauthRes.status).toBe(401);
+
+    const guestRes = await request(app)
+      .post('/api/manager/room-types')
+      .set('Authorization', `Bearer ${guestToken}`)
+      .send({
+        name: 'Guest Suite',
+        category: 'suite',
+        description: 'Should not be created by guest',
+        basePrice: 200,
+        maxGuests: 2,
+      });
+    expect(guestRes.status).toBe(403);
+
+    // Invalid fields
+    const invalidRes = await request(app)
+      .post('/api/manager/room-types')
+      .set('Authorization', `Bearer ${managerToken}`)
+      .send({
+        resortId: assignedResortId,
+        name: 'A',
+        category: 'suite',
+        description: 'short',
+        basePrice: 10,
+        maxGuests: 20,
+      });
+    expect(invalidRes.status).toBe(400);
+
+    // Cross-resort access
+    if (otherResort) {
+      const crossRes = await request(app)
+        .post('/api/manager/room-types')
+        .set('Authorization', `Bearer ${managerToken}`)
+        .send({
+          resortId: otherResort._id,
+          name: 'Cross Resort Suite',
+          category: 'suite',
+          description: 'Attempting to create in another resort',
+          basePrice: 300,
+          maxGuests: 2,
+        });
+      expect(crossRes.status).toBe(403);
+    }
+
+    // Valid category creation
+    const createRes = await request(app)
+      .post('/api/manager/room-types')
+      .set('Authorization', `Bearer ${managerToken}`)
+      .send({
+        resortId: assignedResortId,
+        name: 'Lagoon Horizon Suite',
+        category: 'suite',
+        description: 'Spacious oceanfront suite with private terrace and plunge pool.',
+        basePrice: 450,
+        maxGuests: 4,
+        amenities: ['Ocean View', 'Plunge Pool'],
+        imageUrl: 'https://images.unsplash.com/photo-1582719478250-c89cae4dc85b?auto=format&fit=crop&w=1200&q=80',
+        active: true,
+      });
+    expect(createRes.status).toBe(201);
+    expect(createRes.body.roomType.name).toBe('Lagoon Horizon Suite');
+    expect(createRes.body.roomType.active).toBe(true);
+
+    // Duplicate category name (case-insensitive)
+    const dupRes = await request(app)
+      .post('/api/manager/room-types')
+      .set('Authorization', `Bearer ${managerToken}`)
+      .send({
+        resortId: assignedResortId,
+        name: 'lagoon horizon suite',
+        category: 'suite',
+        description: 'Duplicate name in the same resort should fail.',
+        basePrice: 480,
+        maxGuests: 4,
+      });
+    expect(dupRes.status).toBe(409);
   describe('Staff Dashboard Booking Filters', () => {
     it('filters bookings by search query (booking code)', async () => {
       const res = await request(app)
@@ -301,5 +395,6 @@ describe('Resort Booking Platform API', () => {
       expect(res.status).toBe(200);
       expect(res.body.activeResortId).toBe(zermatt._id);
     });
+>>>>>9d4ced305d9ffac6f73193ffdf4fd0e7bffde93c
   });
 });
