@@ -1,3 +1,6 @@
+Here is the full resolved `HomePage.tsx` combining **accessibility filtering** (`feat/guest-accessibility-filters`) and **resort comparison** (`main`). Replace the entire file (`Ctrl+A` then `Ctrl+V`):
+
+```tsx
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
@@ -12,6 +15,7 @@ import {
   UserCheck,
   Users,
 } from 'lucide-react';
+import { AccessibilityFeaturesSelector } from '../components/AccessibilityFeaturesSelector';
 import { ComparisonDialog } from '../components/ComparisonDialog';
 import { apiRequest } from '../lib/api';
 import { formatCurrency, toDateInputValue } from '../lib/format';
@@ -30,15 +34,19 @@ export function HomePage() {
   const [checkIn, setCheckIn] = useState(toDateInputValue(3));
   const [checkOut, setCheckOut] = useState(toDateInputValue(7));
   const [guests, setGuests] = useState(2);
+  const [accessibilityFeatures, setAccessibilityFeatures] = useState<string[]>([]);
   const [selectedCompareIds, setSelectedCompareIds] = useState<string[]>([]);
   const [isCompareOpen, setIsCompareOpen] = useState(false);
   const [compareError, setCompareError] = useState('');
 
-  const loadResorts = async (query = '') => {
+  const loadResorts = async (query = '', features = accessibilityFeatures) => {
     setLoading(true);
     try {
-      const qs = query ? `?search=${encodeURIComponent(query)}` : '';
-      const res = await apiRequest<{ resorts: Resort[] }>(`/resorts${qs}`);
+      const params = new URLSearchParams();
+      if (query.trim()) params.set('search', query.trim());
+      features.forEach((feature) => params.append('accessibility', feature));
+      const qs = params.toString();
+      const res = await apiRequest<{ resorts: Resort[] }>(`/resorts${qs ? `?${qs}` : ''}`);
       setResorts(res.resorts);
     } finally {
       setLoading(false);
@@ -53,7 +61,13 @@ export function HomePage() {
     e.preventDefault();
     setSelectedCompareIds([]);
     setCompareError('');
-    loadResorts(search);
+    loadResorts(search, accessibilityFeatures);
+  };
+
+  const getResortUrl = (resort: Resort) => {
+    const params = new URLSearchParams({ checkIn, checkOut, guests: String(guests) });
+    accessibilityFeatures.forEach((feature) => params.append('accessibility', feature));
+    return `/resorts/${resort.slug}?${params.toString()}`;
   };
 
   const handleToggleResortComparison = (resortId: string) => {
@@ -190,6 +204,13 @@ export function HomePage() {
                 Search
               </button>
             </div>
+            <div className="sm:col-span-2 lg:col-span-12">
+              <AccessibilityFeaturesSelector
+                selected={accessibilityFeatures}
+                onChange={setAccessibilityFeatures}
+                helpText="Room types must include every selected feature. Results use only manager-entered accessibility details."
+              />
+            </div>
           </form>
         </div>
       </section>
@@ -260,7 +281,8 @@ export function HomePage() {
             <button
               onClick={() => {
                 setSearch('');
-                loadResorts('');
+                setAccessibilityFeatures([]);
+                loadResorts('', []);
               }}
               className="mt-3 text-sm font-semibold text-[#0F2926] underline cursor-pointer"
             >
@@ -271,7 +293,7 @@ export function HomePage() {
           <div className="mt-8 grid gap-7 md:grid-cols-2 lg:grid-cols-3">
             {resorts.map((resort) => {
               const isSelected = selectedCompareIds.includes(resort._id);
-              const resortUrl = `/resorts/${resort.slug}?checkIn=${checkIn}&checkOut=${checkOut}&guests=${guests}`;
+              const resortUrl = getResortUrl(resort);
               return (
                 <article
                   key={resort._id}
@@ -411,3 +433,4 @@ export function HomePage() {
     </div>
   );
 }
+```

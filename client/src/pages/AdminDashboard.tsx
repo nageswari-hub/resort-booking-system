@@ -1,5 +1,7 @@
+Resolved `AdminDashboard.tsx` (`feat/admin-clear-resort-search` + `main` combined: clear-search `X` button, shortcut ref, Escape clear, status filter, name sort, and result count all preserved, and stray header lines removed):
 
-import { useEffect, useState } from 'react';
+```tsx
+import { useEffect, useRef, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import {
   Activity,
@@ -9,7 +11,7 @@ import {
   Copy,
   Database,
   Download,
-  Plus,
+  MapPin,
   ScrollText,
   ShieldCheck,
   Users,
@@ -17,10 +19,18 @@ import {
 } from 'lucide-react';
 import { DashboardShell } from '../components/DashboardShell';
 import { AdminLayout } from '../components/AdminLayout';
+import { AdminResortOnboarding } from '../components/AdminResortOnboarding';
 import { KpiCard } from '../components/KpiCard';
 import { StatusBadge } from '../components/StatusBadge';
 import { apiRequest } from '../lib/api';
-import { filterResortsByName } from '../lib/resortSearch.js';
+import {
+  filterResortsByName,
+  getResortSearchResultLabel,
+  shouldClearResortSearchOnEscape,
+} from '../lib/resortSearch.js';
+import { filterResortsByStatus, type AdminResortStatusFilter } from '../lib/adminResortFilters.js';
+import { shouldFocusResortSearch } from '../lib/resortSearchShortcut.js';
+import { formatResortLocation } from '../lib/resortLocationLabel.js';
 import { sortResortsByName, type ResortNameSortDirection } from '../lib/adminResortSort.js';
 import { getAdminResortStatusSummary } from '../lib/adminResortStatusSummary.js';
 import { getResortProfileCompleteness } from '../lib/resortProfileCompleteness.js';
@@ -29,6 +39,7 @@ import { getAdminOverviewStats, getAdminSection } from '../lib/adminOverview.js'
 import { formatAccountCreatedAt } from '../lib/accountCreatedAt.js';
 import { adminUserRoles, buildAdminUserQuery, sortAdminUsers } from '../lib/adminUserFilters.js';
 import { getAdminUserStatus } from '../lib/adminUserStatus.js';
+import { getAdminUserResultCountLabel } from '../lib/adminUserResultCount.js';
 import { buildAdminUsersCsv } from '../lib/adminUsersCsv.js';
 import { formatCurrencyExact, formatDateShort } from '../lib/format';
 import { AuditLogItem, Resort, UserRole } from '../types';
@@ -79,10 +90,13 @@ export function AdminDashboard() {
   const [data, setData] = useState<AdminOverviewResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [copyFeedback, setCopyFeedback] = useState<{ bookingId: string; message: string; error: boolean } | null>(null);
+  const [resortNameCopyFeedback, setResortNameCopyFeedback] = useState<{ resortId: string; message: string; error: boolean } | null>(null);
   const [userEmailCopyFeedback, setUserEmailCopyFeedback] = useState<{ userId: string; message: string; error: boolean } | null>(null);
   const [userIdCopyFeedback, setUserIdCopyFeedback] = useState<{ userId: string; message: string; error: boolean } | null>(null);
   const [overviewError, setOverviewError] = useState('');
   const [resortSearch, setResortSearch] = useState('');
+  const [resortStatusFilter, setResortStatusFilter] = useState<AdminResortStatusFilter>('all');
+  const resortSearchInputRef = useRef<HTMLInputElement>(null);
   const [resortNameSort, setResortNameSort] = useState<ResortNameSortDirection>('asc');
   const [userSearch, setUserSearch] = useState('');
   const [userRoleFilter, setUserRoleFilter] = useState<UserRole | 'all'>('all');
@@ -114,12 +128,6 @@ export function AdminDashboard() {
     message: string;
   } | null>(null);
 
-  const [name, setName] = useState('');
-  const [location, setLocation] = useState('');
-  const [country, setCountry] = useState('');
-  const [tagline, setTagline] = useState('');
-  const [description, setDescription] = useState('');
-
   const loadOverview = async () => {
     setLoading(true);
     try {
@@ -136,6 +144,19 @@ export function AdminDashboard() {
 
   useEffect(() => {
     loadOverview().catch(() => undefined);
+  }, []);
+
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (!resortSearchInputRef.current) return;
+      const dialogOpen = document.querySelector('[role="dialog"], [aria-modal="true"], dialog[open]') !== null;
+      if (!shouldFocusResortSearch(event, dialogOpen)) return;
+      event.preventDefault();
+      resortSearchInputRef.current.focus();
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
   }, []);
 
   useEffect(() => {
@@ -165,20 +186,6 @@ export function AdminDashboard() {
       });
     return () => { cancelled = true; };
   }, [section, userPage, userSearch, userRoleFilter, userStatusFilter, userPageRetry]);
-
-  const handleCreateResort = async (e: React.FormEvent) => {
-    e.preventDefault();
-    await apiRequest('/admin/resorts', {
-      method: 'POST',
-      body: JSON.stringify({ name, location, country, tagline, description }),
-    });
-    setName('');
-    setLocation('');
-    setCountry('');
-    setTagline('');
-    setDescription('');
-    await loadOverview();
-  };
 
   const handleResortStatus = async () => {
     if (!pendingResortStatus || updatingResortStatus) return;
@@ -237,6 +244,21 @@ export function AdminDashboard() {
     window.setTimeout(() => setCopyFeedback(null), 2500);
   };
 
+  const handleCopyResortName = async (
+    event: React.MouseEvent<HTMLButtonElement>,
+    resortId: string,
+    resortName: string
+  ) => {
+    event.stopPropagation();
+    try {
+      await copyTextToClipboard(resortName);
+      setResortNameCopyFeedback({ resortId, message: 'Copied', error: false });
+    } catch {
+      setResortNameCopyFeedback({ resortId, message: 'Could not copy resort name', error: true });
+    }
+    window.setTimeout(() => setResortNameCopyFeedback(null), 2500);
+  };
+
   const handleCopyUserEmail = async (
     event: React.MouseEvent<HTMLButtonElement>,
     userId: string,
@@ -280,7 +302,13 @@ export function AdminDashboard() {
   };
 
   const filteredResorts = data
-    ? sortResortsByName(filterResortsByName(data.resorts, resortSearch), resortNameSort)
+    ? sortResortsByName(
+        filterResortsByStatus(
+          filterResortsByName(data.resorts, resortSearch),
+          resortStatusFilter
+        ),
+        resortNameSort
+      )
     : [];
   const resortStatusSummary = getAdminResortStatusSummary(data?.resorts ?? []);
 
@@ -421,42 +449,74 @@ export function AdminDashboard() {
                       <p className="text-[11px] text-stone-500 sm:text-xs">Inactive</p>
                     </div>
                   </div>
-                  <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_auto]">
-                    <div className="relative">
-                      <input
-                        type="search"
-                        value={resortSearch}
-                        onChange={(event) => setResortSearch(event.target.value)}
-                        placeholder="Search resorts by name"
-                        aria-label="Search resorts by name"
-                        className={`w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2.5 text-sm ${resortSearch.trim() ? 'pr-10' : ''}`}
-                      />
-                      {resortSearch.trim() && (
-                        <button
-                          type="button"
-                          onClick={() => setResortSearch('')}
-                          aria-label="Clear resort search"
-                          title="Clear search"
-                          className="absolute right-2 top-1/2 -translate-y-1/2 rounded-full p-1 text-stone-500 hover:bg-stone-100 hover:text-stone-800"
-                        >
-                          <X aria-hidden="true" className="h-4 w-4" />
-                        </button>
-                      )}
+                  <div>
+                    <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_auto_auto_auto]">
+                      <div className="relative">
+                        <input
+                          ref={resortSearchInputRef}
+                          type="search"
+                          value={resortSearch}
+                          maxLength={100}
+                          onChange={(event) => setResortSearch(event.target.value)}
+                          onKeyDown={(event) => {
+                            if (shouldClearResortSearchOnEscape(event.key, resortSearch)) {
+                              event.preventDefault();
+                              setResortSearch('');
+                            }
+                          }}
+                          placeholder="Search resorts by name"
+                          aria-label="Search resorts by name"
+                          className={`w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2.5 text-sm ${resortSearch.trim() ? 'pr-10' : ''}`}
+                        />
+                        {resortSearch.trim() && (
+                          <button
+                            type="button"
+                            onClick={() => setResortSearch('')}
+                            aria-label="Clear resort search"
+                            title="Clear search"
+                            className="absolute right-2 top-1/2 -translate-y-1/2 rounded-full p-1 text-stone-500 hover:bg-stone-100 hover:text-stone-800"
+                          >
+                            <X aria-hidden="true" className="h-4 w-4" />
+                          </button>
+                        )}
+                      </div>
+                      <select
+                        value={resortStatusFilter}
+                        onChange={(event) => setResortStatusFilter(event.target.value as AdminResortStatusFilter)}
+                        aria-label="Filter resorts by status"
+                        className="rounded-xl border border-stone-300 bg-white px-3.5 py-2.5 text-sm"
+                      >
+                        <option value="all">All statuses</option>
+                        <option value="active">Active</option>
+                        <option value="inactive">Inactive</option>
+                        <option value="maintenance">Maintenance</option>
+                      </select>
+                      <select
+                        value={resortNameSort}
+                        onChange={(event) => setResortNameSort(event.target.value as ResortNameSortDirection)}
+                        aria-label="Sort resorts by name"
+                        className="rounded-xl border border-stone-300 bg-white px-3.5 py-2.5 text-sm"
+                      >
+                        <option value="asc">Name: A–Z</option>
+                        <option value="desc">Name: Z–A</option>
+                      </select>
+                      <button
+                        type="button"
+                        onClick={() => setResortStatusFilter('all')}
+                        disabled={resortStatusFilter === 'all'}
+                        className="rounded-xl border border-stone-300 px-3.5 py-2.5 text-sm font-medium text-stone-700 enabled:hover:bg-stone-50 disabled:cursor-default disabled:opacity-50"
+                      >
+                        Clear filter
+                      </button>
                     </div>
-                    <select
-                      value={resortNameSort}
-                      onChange={(event) => setResortNameSort(event.target.value as ResortNameSortDirection)}
-                      aria-label="Sort resorts by name"
-                      className="rounded-xl border border-stone-300 bg-white px-3.5 py-2.5 text-sm"
-                    >
-                      <option value="asc">Name: A–Z</option>
-                      <option value="desc">Name: Z–A</option>
-                    </select>
+                    <p role="status" aria-live="polite" className="mt-1.5 text-xs text-stone-500">
+                      {getResortSearchResultLabel(filteredResorts.length)}
+                    </p>
                   </div>
 
                   {filteredResorts.length === 0 ? (
                     <p className="rounded-2xl border border-stone-200 bg-white px-5 py-8 text-center text-sm text-stone-500">
-                      No resorts match “{resortSearch}”.
+                      No resorts match the current search and status filters.
                     </p>
                   ) : (
                     filteredResorts.map((r) => {
@@ -482,6 +542,23 @@ export function AdminDashboard() {
                               <h3 className="font-serif-display text-lg font-bold text-[#0F2926]">
                                 {r.name}
                               </h3>
+                              <button
+                                type="button"
+                                aria-label={`Copy resort name ${r.name}`}
+                                title="Copy resort name"
+                                onClick={(event) => handleCopyResortName(event, r._id, r.name)}
+                                className="rounded-full p-1.5 text-stone-500 hover:bg-stone-100 hover:text-[#0F2926]"
+                              >
+                                <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                              </button>
+                              {resortNameCopyFeedback?.resortId === r._id && (
+                                <span
+                                  role={resortNameCopyFeedback.error ? 'alert' : 'status'}
+                                  className={resortNameCopyFeedback.error ? 'text-xs text-red-700' : 'text-xs text-emerald-700'}
+                                >
+                                  {resortNameCopyFeedback.message}
+                                </span>
+                              )}
                               <StatusBadge status={r.status} />
                               <span
                                 role="status"
@@ -491,8 +568,9 @@ export function AdminDashboard() {
                                 {completeness.percentage}% Complete
                               </span>
                             </div>
-                            <p className="text-xs text-stone-500">
-                              {r.location}, {r.country}
+                            <p className="inline-flex items-center gap-1 text-xs text-stone-500">
+                              <MapPin aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+                              {formatResortLocation(r.location, r.country)}
                             </p>
                           </div>
                         </div>
@@ -523,61 +601,10 @@ export function AdminDashboard() {
                   )}
                 </div>
 
-                <div className="rounded-3xl border border-stone-200 bg-white p-6 shadow-xs lg:col-span-5">
-                  <h2 className="font-serif-display text-xl font-bold text-[#0F2926]">
-                    Onboard New Resort Property
-                  </h2>
-                  <form onSubmit={handleCreateResort} className="mt-4 space-y-3">
-                    <input
-                      type="text"
-                      required
-                      value={name}
-                      onChange={(e) => setName(e.target.value)}
-                      placeholder="Resort Name"
-                      className="w-full rounded-xl border border-stone-300 px-3.5 py-2 text-sm"
-                    />
-                    <div className="grid grid-cols-2 gap-3">
-                      <input
-                        type="text"
-                        required
-                        value={location}
-                        onChange={(e) => setLocation(e.target.value)}
-                        placeholder="City / Region"
-                        className="rounded-xl border border-stone-300 px-3.5 py-2 text-sm"
-                      />
-                      <input
-                        type="text"
-                        required
-                        value={country}
-                        onChange={(e) => setCountry(e.target.value)}
-                        placeholder="Country"
-                        className="rounded-xl border border-stone-300 px-3.5 py-2 text-sm"
-                      />
-                    </div>
-                    <input
-                      type="text"
-                      value={tagline}
-                      onChange={(e) => setTagline(e.target.value)}
-                      placeholder="Editorial tagline"
-                      className="w-full rounded-xl border border-stone-300 px-3.5 py-2 text-sm"
-                    />
-                    <textarea
-                      required
-                      rows={3}
-                      value={description}
-                      onChange={(e) => setDescription(e.target.value)}
-                      placeholder="Property description..."
-                      className="w-full rounded-xl border border-stone-300 px-3.5 py-2 text-sm"
-                    />
-                    <button
-                      type="submit"
-                      className="inline-flex w-full items-center justify-center gap-1.5 rounded-full bg-[#0F2926] py-2.5 text-sm font-semibold text-white hover:bg-[#173D38] cursor-pointer"
-                    >
-                      <Plus className="h-4 w-4" />
-                      Launch Resort
-                    </button>
-                  </form>
-                </div>
+                <AdminResortOnboarding
+                  managers={data.users}
+                  onPublished={async () => { await loadOverview(); }}
+                />
               </div>
             )}
 
@@ -655,6 +682,12 @@ export function AdminDashboard() {
                   </button>
                 </div>
 
+                {userPageData && !userPageLoading && !userPageError && (
+                  <p role="status" className="text-sm text-stone-600">
+                    {getAdminUserResultCountLabel(userPageData.pagination.totalUsers)}
+                  </p>
+                )}
+
                 <div className="overflow-x-auto rounded-3xl border border-stone-200 bg-white shadow-xs">
                   {userPageLoading ? (
                     <p role="status" className="px-5 py-12 text-center text-sm text-stone-500">Loading users…</p>
@@ -671,7 +704,7 @@ export function AdminDashboard() {
                     </div>
                   ) : users.length === 0 ? (
                     <p role="status" className="px-5 py-12 text-center text-sm text-stone-500">
-                      {userPageData?.pagination.totalUsers === 0
+                      {userPageData?.pagination.totalUsers === 0 && !userSearch.trim() && userRoleFilter === 'all' && userStatusFilter === 'all'
                         ? 'No user accounts are available.'
                         : 'No users match these filters. Try adjusting or clearing them.'}
                     </p>
@@ -1010,4 +1043,4 @@ export function AdminDashboard() {
     </AdminLayout>
   );
 }
-
+```
