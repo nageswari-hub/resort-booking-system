@@ -72,14 +72,15 @@ router.get(
     const startOfToday = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
     const endOfToday = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1));
 
+    const today = { $gte: startOfToday, $lt: endOfToday };
+    const arrivals = { ...resortFilter, checkIn: today, status: 'confirmed' };
+    const departures = { ...resortFilter, checkOut: today, status: 'checked_in' };
     if (viewFilter === 'arrivals') {
-      bookingQuery.checkIn = { $gte: startOfToday, $lt: endOfToday };
-      bookingQuery.status = 'confirmed';
+      Object.assign(bookingQuery, arrivals);
     } else if (viewFilter === 'in-house') {
       bookingQuery.status = 'checked_in';
     } else if (viewFilter === 'departures') {
-      bookingQuery.checkOut = { $gte: startOfToday, $lt: endOfToday };
-      bookingQuery.status = 'checked_in';
+      Object.assign(bookingQuery, departures);
     }
 
     // Search filter regex (for in-memory filtering after populate)
@@ -103,7 +104,14 @@ router.get(
 
     const staffResortFilter = resortId ? { assignedResortId: resortId } : {};
 
-    const [resorts, bookings, rooms, tickets, staffUsers] = await Promise.all([
+    // Keep daily totals independent of list filters and result limits.
+    const [expectedArrivals, expectedDepartures, checkIns, checkouts, pendingTickets,
+      resorts, bookings, rooms, tickets, staffUsers] = await Promise.all([
+      Booking.countDocuments(arrivals),
+      Booking.countDocuments(departures),
+      Booking.countDocuments({ ...resortFilter, checkedInAt: today }),
+      Booking.countDocuments({ ...resortFilter, checkedOutAt: today }),
+      ServiceRequest.countDocuments({ ...resortFilter, status: { $ne: 'resolved' } }),
       Resort.find({ status: { $ne: 'archived' } }).select('name location').lean(),
       Booking.find(bookingQuery)
         .populate('guestId', 'fullName email phone')
@@ -163,6 +171,7 @@ router.get(
 
     res.json({
       activeResortId: resortId || null,
+      operations: { expectedArrivals, expectedDepartures, checkIns, checkouts, pendingTickets },
       resorts,
       bookings: filteredBookings,
       rooms: filteredRooms,
