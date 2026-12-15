@@ -29,6 +29,7 @@ export function BookingModal({
   const [addons, setAddons] = useState<AddOnOption[]>([]);
   const [selectedAddons, setSelectedAddons] = useState<string[]>([]);
   const [specialRequests, setSpecialRequests] = useState('');
+  const [requestedArrivalTime, setRequestedArrivalTime] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
 
@@ -72,6 +73,7 @@ export function BookingModal({
           guestsCount,
           addOnCodes: selectedAddons,
           specialRequests,
+          requestedArrivalTime: requestedArrivalTime || undefined,
         }),
       });
       navigate('/guest');
@@ -154,6 +156,11 @@ export function BookingModal({
           </div>
         </div>
 
+        <label className="mt-5 block text-sm text-stone-600">
+          Request early check-in before {resort.checkInTime} (optional, subject to approval)
+          <input type="time" value={requestedArrivalTime} onChange={e => setRequestedArrivalTime(e.target.value)}
+            className="mt-1.5 block rounded-xl border border-stone-300 px-3 py-2" />
+        </label>
         <div className="mt-5">
           <label className="block text-xs font-semibold uppercase tracking-wider text-stone-500">
             Special Requests / Arrival Notes
