@@ -5,3 +5,7 @@ export function filterResortsByName(resorts, query) {
     resort.name.toLocaleLowerCase().includes(normalizedQuery)
   );
 }
+
+export function shouldClearResortSearchOnEscape(key, query) {
+  return key === 'Escape' && query.length > 0;
+}

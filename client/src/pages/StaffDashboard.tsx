@@ -1,6 +1,7 @@
 import { useEffect, useState, useMemo, useRef } from 'react';
 import {
   BedDouble,
+  Bell,
   CheckCircle2,
   ClipboardList,
   DoorOpen,
@@ -26,9 +27,11 @@ import {
   Loader2,
 } from 'lucide-react';
 import { DashboardShell } from '../components/DashboardShell';
+import { ShiftHandover } from '../components/ShiftHandover';
+import { StaffActivityLog } from '../components/StaffActivityLog';
 import { useAuth } from '../context/AuthContext';
 import { staffGreeting } from '../lib/staffGreeting';
-import { overdueCheckouts, type CheckoutDeadline } from '../lib/overdueCheckouts';
+import { overdueCheckouts, overdueItems, type CheckoutDeadline } from '../lib/overdueCheckouts';
 import { KpiCard } from '../components/KpiCard';
 import { StatusBadge } from '../components/StatusBadge';
 import { apiRequest } from '../lib/api';
@@ -58,6 +61,7 @@ interface GuestRequest {
 
 interface StaffOverview {
   checkoutDeadlines: CheckoutDeadline[];
+  ticketDeadlines: Array<Pick<ServiceRequestItem, '_id' | 'priority'> & { due: string; assignee?: string }>;
   lateCheckouts: Array<Pick<GuestRequest, '_id' | 'guestId' | 'bookingCode'> & {
     checkOut: string;
     requestedCheckoutTime: string;
@@ -81,6 +85,7 @@ interface StaffOverview {
     pendingTickets: number;
   };
   activeResortId: string | null;
+  notifications: { key: string; message: string; read: boolean; due?: string }[];
   resorts: Array<{ _id: string; name: string; location: string }>;
   bookings: Booking[];
   rooms: RoomUnit[];
@@ -107,12 +112,13 @@ type RoomChange = Partial<Pick<RoomUnit, 'housekeepingStatus' | 'notes' | 'assig
 
 interface RoomCardProps {
   room: RoomUnit;
+  onReport: (room: RoomUnit) => void;
   staffUsers: StaffUser[];
   cleaningItems: string[];
   onUpdate: (roomId: string, changes: RoomChange) => Promise<void>;
 }
 
-function RoomCard({ room, staffUsers, cleaningItems, onUpdate }: RoomCardProps) {
+function RoomCard({ room, staffUsers, cleaningItems, onUpdate, onReport }: RoomCardProps) {
   const [saving, setSaving] = useState(false);
   const [roomError, setRoomError] = useState('');
   const completed = room.cleaningChecklist ?? [];
@@ -279,9 +285,15 @@ function RoomCard({ room, staffUsers, cleaningItems, onUpdate }: RoomCardProps) 
           </button>
         ))}
       </div>
+      <button type="button" aria-haspopup="dialog" onClick={() => onReport(room)}
+        className="mt-4 inline-flex cursor-pointer items-center gap-2 text-xs font-semibold text-[#0F2926] hover:underline">
+        <AlertCircle className="h-4 w-4" /> Report maintenance issue
+      </button>
     </div>
   );
 }
+
+const ticketPriorities = ['low', 'normal', 'high', 'urgent'] as const;
 
 export function StaffDashboard() {
   const { user } = useAuth();
@@ -293,8 +305,11 @@ export function StaffDashboard() {
   }, []);
   const greeting = staffGreeting(user, data?.resorts, now);
   const [selectedResortId, setSelectedResortId] = useState<string>('');
-  const [tab, setTab] = useState<'desk' | 'rooms' | 'tickets' | 'requests' | 'early' | 'late'>('desk');
+  const [tab, setTab] = useState<'desk' | 'rooms' | 'tickets' | 'requests' | 'early' | 'late' | 'handover' | 'activity'>('desk');
   const [requestError, setRequestError] = useState('');
+  const reportDialog = useRef<HTMLDialogElement>(null);
+  const [reportRoom, setReportRoom] = useState<RoomUnit | null>(null);
+  const [reportError, setReportError] = useState('');
   const [loading, setLoading] = useState(true);
   const [filters, setFilters] = useState<FilterState>({
     search: '',
@@ -359,9 +374,36 @@ export function StaffDashboard() {
   const hasActiveRoomFilters = filters.roomStatus || filters.roomFloor || filters.roomType || filters.roomGuests;
 
   const operationsDay = now.toISOString().slice(0, 10);
+  const [exportDate, setExportDate] = useState<string>();
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState('');
+  async function downloadOperations() {
+    const date = exportDate ?? operationsDay;
+    setExporting(true);
+    setExportError('');
+    try {
+      const params = new URLSearchParams({ date, resortId: selectedResortId });
+      const csv = await apiRequest<Blob>(`/staff/daily-operations.csv?${params}`);
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(csv);
+      link.download = `daily-operations-${date}.csv`;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    } catch {
+      setExportError('Could not download the report. Please try again.');
+    } finally {
+      setExporting(false);
+    }
+  }
+  const ticketFilters = useRef<HTMLDivElement>(null);
+  const overdueTickets = overdueItems(data?.ticketDeadlines ?? [], now);
+  const ticketDelays = new Map(overdueTickets.map(ticket => [ticket._id, ticket.duration]));
   useEffect(() => {
     loadOverview();
   }, [operationsDay]);
+  useEffect(() => {
+    if (filters.ticketStatus === 'overdue' && !loading) loadOverview();
+  }, [now.getTime()]);
 
   const handleCheckIn = (booking: Booking) => {
     setPendingCheckIn(booking);
@@ -430,6 +472,29 @@ export function StaffDashboard() {
     }
   };
 
+  const reportMaintenance = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!reportRoom || actionLoading) return;
+    const fields = new FormData(event.currentTarget);
+    setActionLoading('maintenance');
+    setReportError('');
+    try {
+      await apiRequest('/staff/tickets', {
+        method: 'POST',
+        body: JSON.stringify({
+          roomId: reportRoom._id, description: fields.get('description'), priority: fields.get('priority'),
+        }),
+      });
+      reportDialog.current?.close();
+      updateFilters({ ticketAssignee: '', ticketPriority: '', ticketStatus: '' });
+      setTab('tickets');
+    } catch (error) {
+      setReportError(error instanceof Error ? error.message : 'Could not report the issue.');
+    } finally {
+      setActionLoading(null);
+    }
+  };
+
   const handleTicketStatus = async (
     ticketId: string,
     status: ServiceRequestItem['status']
@@ -465,6 +530,28 @@ export function StaffDashboard() {
 
   const bookings = data?.bookings || [];
   const overdue = overdueCheckouts(data?.checkoutDeadlines ?? [], now);
+  const [showNotifications, setShowNotifications] = useState(false);
+  const [reading, setReading] = useState('');
+  const [readError, setReadError] = useState(false);
+  const notices = data?.activeResortId === selectedResortId
+    ? data.notifications.filter(n => !n.due || Date.parse(n.due) < now.getTime()) : [];
+  const unread = notices.filter(n => !n.read).length;
+  async function markRead(key: string) {
+    setReading(key);
+    setReadError(false);
+    try {
+      await apiRequest(`/staff/notifications/read?resortId=${selectedResortId}`, {
+        method: 'PATCH', body: JSON.stringify({ key }),
+      });
+      setData(current => current?.activeResortId === selectedResortId ? {
+        ...current, notifications: current.notifications.map(n => n.key === key ? { ...n, read: true } : n),
+      } : current);
+    } catch {
+      setReadError(true);
+    } finally {
+      setReading('');
+    }
+  }
   const timeRequests = tab === 'late' ? data?.lateCheckouts : data?.earlyCheckIns;
   const detailGuest = typeof details?.guestId === 'object' ? details.guestId : null;
   const canViewContact = user?.role === 'admin' ||
@@ -486,9 +573,20 @@ export function StaffDashboard() {
       subtitle={greeting.subtitle}
       actions={
         data?.resorts && (
+          <>
+          <button className="flex items-center gap-2 rounded-full border bg-white px-3 py-2 text-sm text-[#0F2926]"
+            aria-label={`Notifications, ${unread} unread`} aria-expanded={showNotifications}
+            onClick={() => {
+              if (!showNotifications) void loadOverview();
+              setShowNotifications(!showNotifications);
+            }}>
+            <Bell size={18} />
+            <span className="rounded-full bg-[#0F2926] px-2 text-xs text-white">{unread}</span>
+          </button>
           <select
             value={selectedResortId}
             onChange={(e) => {
+              setReadError(false);
               setSelectedResortId(e.target.value);
               updateFilters(emptyRoomFilters, e.target.value);
             }}
@@ -501,9 +599,30 @@ export function StaffDashboard() {
               </option>
             ))}
           </select>
+          </>
         )
       }
     >
+      {showNotifications && (
+        <section className="rounded-2xl border border-stone-200 bg-white p-5 text-[#0F2926]">
+          <h2 className="mb-2 text-lg font-semibold">Notifications · {unread} unread</h2>
+          {readError && <p role="alert">Unable to mark as read. Refresh and try again.</p>}
+          {!notices.length && <p className="text-sm">{!selectedResortId ? 'Select a resort to view notifications.'
+            : loading ? 'Loading notifications…' : 'No current notifications.'}</p>}
+          <ul className="max-h-72 divide-y overflow-y-auto">
+            {notices.map(n => (
+              <li key={n.key} className="flex items-center justify-between gap-3 py-3 text-sm">
+                <span className={n.read ? 'text-stone-500' : 'font-semibold'}>{n.message}</span>
+                {n.read ? <span className="text-xs text-stone-500">Read</span> :
+                  <button disabled={!!reading} onClick={() => markRead(n.key)}
+                    className="shrink-0 rounded-full border px-3 py-1 text-xs font-semibold hover:bg-stone-100">
+                    Mark as read
+                  </button>}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
       {overdue.length > 0 && (
         <section aria-label="Overdue checkouts" className="mb-5 rounded-2xl border border-rose-200 bg-rose-50 px-5 py-4 text-rose-900">
           <h2 className="flex items-center gap-2 font-semibold">
@@ -521,7 +640,45 @@ export function StaffDashboard() {
           </ul>
         </section>
       )}
-      <h2 className="text-lg font-semibold text-[#0F2926]">Today’s operations (UTC)</h2>
+      {overdueTickets.length > 0 && (
+        <section aria-label="Overdue service tickets" className="mb-5 rounded-2xl border border-rose-200 bg-rose-50 px-5 py-4 text-rose-900">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="flex items-center gap-2 font-semibold">
+              <AlertCircle className="h-5 w-5" /> Overdue service tickets ({overdueTickets.length})
+            </h2>
+            <button className="cursor-pointer text-sm font-semibold underline" onClick={() => {
+              setTab('tickets');
+              updateFilters({ ticketStatus: 'overdue', ticketPriority: '', ticketAssignee: '' });
+              requestAnimationFrame(() => ticketFilters.current?.scrollIntoView({ block: 'center' }));
+            }}>View overdue tickets</button>
+          </div>
+          <ul className="mt-2 max-h-48 divide-y divide-rose-200 overflow-y-auto">
+            {overdueTickets.map(ticket => (
+              <li key={ticket._id} className="flex flex-wrap items-center gap-x-4 gap-y-1 py-2 text-sm">
+                <span className="font-mono text-xs">#{ticket._id}</span>
+                <StatusBadge status={ticket.priority} />
+                <span>{ticket.assignee || 'Unassigned'}</span>
+                <strong className="sm:ml-auto">{ticket.duration} overdue</strong>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h2 className="text-lg font-semibold text-[#0F2926]">Today’s operations (UTC)</h2>
+        <form className="flex flex-wrap items-center gap-2 text-sm" onSubmit={event => {
+          event.preventDefault();
+          void downloadOperations();
+        }}>
+          <label>Export date (UTC)
+            <input className="ml-2 rounded-lg border p-2" type="date" required max={operationsDay}
+              value={exportDate ?? operationsDay} onChange={event => setExportDate(event.target.value)} />
+          </label>
+          <button className="rounded-lg bg-[#0F2926] px-4 py-2 font-semibold text-white disabled:opacity-50"
+            disabled={exporting || !selectedResortId}>{exporting ? 'Downloading…' : 'Download CSV'}</button>
+          {exportError && <span role="alert" className="text-red-700">{exportError}</span>}
+        </form>
+      </div>
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <KpiCard
           label="Expected Arrivals"
@@ -627,6 +784,8 @@ export function StaffDashboard() {
           { id: 'requests', label: `Guest Special Requests (${data?.specialRequests.length ?? 0})` },
           { id: 'early', label: `Early Check-in (${data?.earlyCheckIns.length ?? 0})` },
           { id: 'late', label: `Late Checkout (${data?.lateCheckouts.length ?? 0})` },
+          { id: 'handover', label: 'Shift Handover' },
+          { id: 'activity', label: 'Activity Log' },
         ].map((item) => (
           <button
             key={item.id}
@@ -713,7 +872,7 @@ export function StaffDashboard() {
 
       {/* Ticket Filters - only show on tickets tab */}
       {tab === 'tickets' && data && (
-        <div className="mt-4 flex flex-col sm:flex-row gap-3 items-start sm:items-center">
+        <div ref={ticketFilters} className="mt-4 flex flex-col sm:flex-row gap-3 items-start sm:items-center">
           {/* Assignee Filter */}
           <div className="relative w-full sm:w-48">
             <UserPlus className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-stone-400" />
@@ -760,6 +919,7 @@ export function StaffDashboard() {
           {/* Status Filter */}
           <div className="relative w-full sm:w-40">
             <select
+              aria-label="Ticket status"
               value={filters.ticketStatus}
               onChange={(e) => handleFilterChange('ticketStatus', e.target.value)}
               className="w-full appearance-none pl-3 pr-8 py-2 text-sm border border-stone-300 rounded-full bg-white text-[#0F2926] focus:outline-none focus:ring-2 focus:ring-[#9E7840] focus:border-transparent cursor-pointer"
@@ -767,6 +927,7 @@ export function StaffDashboard() {
               <option value="">All Statuses</option>
               <option value="open">Open</option>
               <option value="in_progress">In Progress</option>
+              <option value="overdue">Overdue ({overdueTickets.length})</option>
               <option value="resolved">Resolved</option>
             </select>
             <span className="absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none text-stone-400">
@@ -958,6 +1119,12 @@ export function StaffDashboard() {
             </table>
           )}
         </div>
+      ) : tab === 'activity' ? (
+        selectedResortId ? <StaffActivityLog key={selectedResortId} resortId={selectedResortId} />
+          : <p className="mt-6 text-sm text-stone-600">Select a resort to view activity.</p>
+      ) : tab === 'handover' ? (
+        selectedResortId ? <ShiftHandover key={selectedResortId} resortId={selectedResortId} />
+          : <p className="mt-6 text-sm text-stone-600">Select a resort to view and add handover notes.</p>
       ) : tab === 'early' || tab === 'late' ? (
         <section aria-label={tab === 'late' ? 'Late checkout requests' : 'Early check-in requests'} className="mt-6 space-y-3">
           {requestError && <p role="alert" className="text-sm text-rose-700">{requestError}</p>}
@@ -1036,17 +1203,29 @@ export function StaffDashboard() {
               staffUsers={data?.staffUsers ?? []}
               cleaningItems={data?.cleaningItems ?? []}
               onUpdate={updateRoom}
+              onReport={room => {
+                setReportRoom(room);
+                setReportError('');
+                reportDialog.current?.showModal();
+              }}
             />
           ))}
         </div>
       ) : (
         <div className="mt-6 grid gap-4 md:grid-cols-2">
+          {!loading && !tickets.length && <p className="text-sm text-stone-600">No tickets match these filters.</p>}
           {tickets.map((t) => (
             <div
               key={t._id}
-              className="flex flex-col justify-between rounded-2xl border border-stone-200 bg-white p-5 shadow-xs"
+              className={`flex flex-col justify-between rounded-2xl border bg-white p-5 shadow-xs ${ticketDelays.has(t._id) ? 'border-rose-400 ring-1 ring-rose-200' : 'border-stone-200'}`}
             >
               <div>
+                {ticketDelays.has(t._id) && (
+                  <div className="mb-3 flex flex-wrap items-center justify-between gap-1 text-xs text-rose-800">
+                    <span className="font-mono">#{t._id}</span>
+                    <strong>{ticketDelays.get(t._id)} overdue</strong>
+                  </div>
+                )}
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
                     <span className="text-xs font-bold uppercase tracking-wider text-[#9E7840]">
@@ -1057,10 +1236,10 @@ export function StaffDashboard() {
                   <StatusBadge status={t.status} />
                 </div>
                 <h3 className="mt-2 font-semibold text-[#0F2926]">{t.title}</h3>
-                {t.notes && <p className="mt-1 text-xs text-stone-600">{t.notes}</p>}
+                {t.notes && <p className="mt-1 whitespace-pre-wrap break-words text-sm text-stone-600">{t.notes}</p>}
                 <p className="mt-2 text-xs text-stone-500">
-                  Guest: {t.guestId?.fullName} • Room {t.roomId?.roomNumber || 'N/A'} (
-                  {t.bookingId?.bookingCode})
+                  {t.bookingId ? `Guest: ${t.guestId?.fullName || 'Guest'} • Room ${t.roomId?.roomNumber || 'N/A'} (${t.bookingId.bookingCode})`
+                    : `Staff report • ${t.resortId?.name || 'Resort'}`}
                 </p>
                 {t.assignedTo && (
                   <p className="mt-1 text-xs text-stone-500 flex items-center gap-1">
@@ -1068,6 +1247,27 @@ export function StaffDashboard() {
                     Assigned: {t.assignedTo.fullName}
                   </p>
                 )}
+                <details className="mt-4 rounded-xl bg-[#FAF8F5] px-4 py-3">
+                  <summary className="cursor-pointer text-sm font-semibold text-[#0F2926]">
+                    Activity timeline ({t.activity?.length ?? 0})
+                  </summary>
+                  {!t.activity?.length && <p className="mt-2 text-xs text-stone-600">No recorded activity.</p>}
+                  <ol className="ml-1 mt-3 max-h-72 overflow-y-auto pl-2">
+                    {t.activity?.map((event, index) => (
+                      <li key={`${event.createdAt}-${index}`} className="relative border-l border-stone-300 pb-4 pl-4 last:pb-0">
+                        <span className="absolute -left-1 top-1.5 h-2 w-2 rounded-full bg-[#9E7840]" />
+                        <p className="break-words text-sm font-medium text-[#0F2926] first-letter:uppercase">
+                          {event.description.replaceAll(' -> ', ' → ').replaceAll('in_progress', 'in progress')}
+                        </p>
+                        <p className="mt-1 text-xs text-stone-600">
+                          {event.actor || 'Actor not recorded'} · <time dateTime={event.createdAt}>
+                            {formatDateShort(event.createdAt)} {event.createdAt.slice(11, 19)} UTC
+                          </time>
+                        </p>
+                      </li>
+                    ))}
+                  </ol>
+                </details>
               </div>
 
               <div className="mt-4 flex flex-col gap-2 border-t border-stone-100 pt-3">
@@ -1093,10 +1293,7 @@ export function StaffDashboard() {
                   onChange={(e) => handleTicketPriority(t._id, e.target.value as ServiceRequestItem['priority'])}
                   className="w-full appearance-none pl-3 pr-8 py-2 text-sm border border-stone-300 rounded-full bg-white text-[#0F2926] focus:outline-none focus:ring-2 focus:ring-[#9E7840] focus:border-transparent cursor-pointer"
                 >
-                  <option value="low">Low</option>
-                  <option value="normal">Normal</option>
-                  <option value="high">High</option>
-                  <option value="urgent">Urgent</option>
+                  {ticketPriorities.map(p => <option key={p} value={p}>{p[0].toUpperCase() + p.slice(1)}</option>)}
                 </select>
 
                 {/* Status actions */}
@@ -1124,6 +1321,31 @@ export function StaffDashboard() {
           ))}
         </div>
       )}
+
+      <dialog ref={reportDialog} aria-labelledby="maintenance-title" onClose={e => {
+        e.currentTarget.querySelector('form')?.reset();
+        setReportRoom(null);
+      }}
+        className="m-auto w-[calc(100%-2rem)] max-w-md rounded-2xl bg-white p-6 shadow-xl backdrop:bg-black/40">
+        <form onSubmit={reportMaintenance} className="space-y-4 text-sm text-[#0F2926]">
+          <h3 id="maintenance-title" className="text-lg font-semibold">Report maintenance · Room {reportRoom?.roomNumber}</h3>
+          <label className="block font-semibold">Issue description
+            <textarea name="description" required minLength={3} maxLength={500} rows={4}
+              className="mt-2 block w-full rounded-xl border border-stone-300 p-3 font-normal" />
+          </label>
+          <label className="block font-semibold">Priority
+            <select name="priority" defaultValue="normal" className="mt-2 block w-full rounded-full border border-stone-300 px-3 py-2 font-normal">
+              {ticketPriorities.map(p => <option key={p} value={p}>{p[0].toUpperCase() + p.slice(1)}</option>)}
+            </select>
+          </label>
+          <p className="text-xs text-stone-600">Creates a service ticket and keeps the current room status.</p>
+          {reportError && <p role="alert" className="text-rose-700">{reportError}</p>}
+          <div className="flex justify-end gap-4">
+            <button type="button" onClick={() => reportDialog.current?.close()} className="cursor-pointer">Cancel</button>
+            <button disabled={!!actionLoading} className="cursor-pointer rounded-full bg-[#0F2926] px-4 py-2 font-semibold text-white disabled:opacity-50">Submit report</button>
+          </div>
+        </form>
+      </dialog>
 
       <dialog
         ref={detailsDialog}
