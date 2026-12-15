@@ -67,6 +67,100 @@ describe('Resort Booking Platform API', () => {
     expect(adm.body.resorts.length).toBeGreaterThanOrEqual(3);
   });
 
+  it('updates only the authenticated guest profile fields', async () => {
+    const firstGuest = await request(app).post('/api/auth/register').send({
+      fullName: 'Profile Guest One',
+      email: 'profile-one@example.com',
+      password: 'Password123!',
+    });
+    const secondGuest = await request(app).post('/api/auth/register').send({
+      fullName: 'Profile Guest Two',
+      email: 'profile-two@example.com',
+      password: 'Password123!',
+    });
+    const firstToken = firstGuest.body.token as string;
+    const secondToken = secondGuest.body.token as string;
+
+    const update = await request(app)
+      .patch('/api/auth/me')
+      .set('Authorization', `Bearer ${firstToken}`)
+      .send({ fullName: 'Updated Profile Guest', phone: '+1 415 555 0192' });
+
+    expect(update.status).toBe(200);
+    expect(update.body.user).toMatchObject({
+      id: firstGuest.body.user.id,
+      fullName: 'Updated Profile Guest',
+      phone: '+1 415 555 0192',
+      role: 'guest',
+      assignedResortId: null,
+    });
+
+    const savedProfile = await request(app)
+      .get('/api/auth/me')
+      .set('Authorization', `Bearer ${firstToken}`);
+    expect(savedProfile.body.user).toMatchObject({
+      fullName: 'Updated Profile Guest',
+      phone: '+1 415 555 0192',
+    });
+
+    const crossAccountUpdate = await request(app)
+      .patch('/api/auth/me')
+      .set('Authorization', `Bearer ${firstToken}`)
+      .send({
+        fullName: 'Attempted Cross Account Update',
+        phone: '',
+        userId: secondGuest.body.user.id,
+        role: 'admin',
+        password: 'ChangedPassword123!',
+        assignedResortId: '507f1f77bcf86cd799439011',
+      });
+    expect(crossAccountUpdate.status).toBe(400);
+
+      const firstProfileAfterRejectedUpdate = await request(app)
+        .get('/api/auth/me')
+        .set('Authorization', `Bearer ${firstToken}`);
+      expect(firstProfileAfterRejectedUpdate.body.user).toMatchObject({
+        fullName: 'Updated Profile Guest',
+        phone: '+1 415 555 0192',
+        role: 'guest',
+        assignedResortId: null,
+      });
+
+      const originalPasswordLogin = await request(app).post('/api/auth/login').send({
+        email: 'profile-one@example.com',
+        password: 'Password123!',
+      });
+      expect(originalPasswordLogin.status).toBe(200);
+
+    const secondProfile = await request(app)
+      .get('/api/auth/me')
+      .set('Authorization', `Bearer ${secondToken}`);
+    expect(secondProfile.body.user).toMatchObject({
+      fullName: 'Profile Guest Two',
+      role: 'guest',
+      assignedResortId: null,
+    });
+
+    const invalidName = await request(app)
+      .patch('/api/auth/me')
+      .set('Authorization', `Bearer ${firstToken}`)
+      .send({ fullName: ' ', phone: 'x'.repeat(31) });
+    expect(invalidName.status).toBe(400);
+  });
+
+  it('requires an authenticated guest to update a profile', async () => {
+    const unauthenticated = await request(app)
+      .patch('/api/auth/me')
+      .send({ fullName: 'Updated Staff', phone: '' });
+    expect(unauthenticated.status).toBe(401);
+
+    const staffUpdate = await request(app)
+      .patch('/api/auth/me')
+      .set('Authorization', `Bearer ${staffToken}`)
+      .send({ fullName: 'Updated Staff', phone: '' });
+    expect(staffUpdate.status).toBe(403);
+  });
+
   it('returns live platform data required by the admin overview', async () => {
     const response = await request(app)
       .get('/api/admin/overview')

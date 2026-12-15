@@ -17,11 +17,18 @@ import { formatCurrencyExact, formatDateShort } from '../lib/format';
 import { Booking, ServiceRequestItem } from '../types';
 
 export function GuestDashboard() {
-  const { user } = useAuth();
+  const { user, updateProfile } = useAuth();
   const [bookings, setBookings] = useState<Booking[]>([]);
   const [requests, setRequests] = useState<ServiceRequestItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [profileFullName, setProfileFullName] = useState(user?.fullName || '');
+  const [profilePhone, setProfilePhone] = useState(user?.phone || '');
+  const [savingProfile, setSavingProfile] = useState(false);
+  const [profileFeedback, setProfileFeedback] = useState<{
+    type: 'success' | 'error';
+    message: string;
+  } | null>(null);
 
   // Concierge Request Form state
   const [activeBookingId, setActiveBookingId] = useState('');
@@ -54,6 +61,30 @@ export function GuestDashboard() {
   useEffect(() => {
     loadData();
   }, []);
+
+  useEffect(() => {
+    setProfileFullName(user?.fullName || '');
+    setProfilePhone(user?.phone || '');
+  }, [user?.id, user?.fullName, user?.phone]);
+
+  const handleUpdateProfile = async (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    setSavingProfile(true);
+    setProfileFeedback(null);
+    try {
+      const updatedUser = await updateProfile(profileFullName.trim(), profilePhone.trim());
+      setProfileFullName(updatedUser.fullName);
+      setProfilePhone(updatedUser.phone || '');
+      setProfileFeedback({ type: 'success', message: 'Your profile has been updated.' });
+    } catch (err) {
+      setProfileFeedback({
+        type: 'error',
+        message: err instanceof Error ? err.message : 'Could not update your profile.',
+      });
+    } finally {
+      setSavingProfile(false);
+    }
+  };
 
   const handleCancelBooking = async (bookingId: string) => {
     if (!confirm('Cancel this reservation and process a full refund?')) return;
@@ -113,6 +144,70 @@ export function GuestDashboard() {
         </Link>
       }
     >
+      <section className="mb-8 rounded-3xl border border-stone-200 bg-white p-6 shadow-xs">
+        <h2 className="font-serif-display text-xl font-bold text-[#0F2926]">Your Profile</h2>
+        <p className="mt-1 text-xs text-stone-600">
+          Update the name and phone number on your account.
+        </p>
+        <form
+          onSubmit={handleUpdateProfile}
+          className="mt-4 grid gap-4 sm:grid-cols-[1fr_1fr_auto] sm:items-end"
+        >
+          <div>
+            <label
+              htmlFor="guest-profile-name"
+              className="block text-xs font-semibold uppercase tracking-wider text-stone-500"
+            >
+              Full name
+            </label>
+            <input
+              id="guest-profile-name"
+              type="text"
+              required
+              minLength={2}
+              maxLength={100}
+              value={profileFullName}
+              onChange={(e) => setProfileFullName(e.target.value)}
+              className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2 text-sm focus:border-[#0F2926] focus:outline-none"
+            />
+          </div>
+          <div>
+            <label
+              htmlFor="guest-profile-phone"
+              className="block text-xs font-semibold uppercase tracking-wider text-stone-500"
+            >
+              Phone
+            </label>
+            <input
+              id="guest-profile-phone"
+              type="tel"
+              maxLength={30}
+              value={profilePhone}
+              onChange={(e) => setProfilePhone(e.target.value)}
+              className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2 text-sm focus:border-[#0F2926] focus:outline-none"
+            />
+          </div>
+          <button
+            type="submit"
+            disabled={savingProfile}
+            className="rounded-full bg-[#0F2926] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#173D38] disabled:opacity-50"
+          >
+            {savingProfile ? 'Saving...' : 'Save Profile'}
+          </button>
+        </form>
+        {profileFeedback && (
+          <p
+            role={profileFeedback.type === 'error' ? 'alert' : 'status'}
+            aria-live="polite"
+            className={`mt-3 text-sm ${
+              profileFeedback.type === 'error' ? 'text-rose-700' : 'text-emerald-700'
+            }`}
+          >
+            {profileFeedback.message}
+          </p>
+        )}
+      </section>
+
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <KpiCard
           label="Active & Upcoming Stays"

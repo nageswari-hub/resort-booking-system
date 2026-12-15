@@ -3,7 +3,7 @@ import bcrypt from 'bcryptjs';
 import { z } from 'zod';
 import { User } from '../models/User.js';
 import { asyncHandler, AppError } from '../middleware/errorHandler.js';
-import { requireAuth, signToken } from '../middleware/auth.js';
+import { requireAuth, requireRole, signToken } from '../middleware/auth.js';
 import { validateBody } from '../middleware/validate.js';
 import { recordAudit } from '../services/audit.js';
 
@@ -20,6 +20,13 @@ const loginSchema = z.object({
   email: z.string().email(),
   password: z.string().min(1),
 });
+
+const updateProfileSchema = z
+  .object({
+    fullName: z.string().trim().min(2).max(100),
+    phone: z.string().trim().max(30),
+  })
+  .strict();
 
 function formatUserResponse(user: {
   _id: { toString: () => string };
@@ -117,6 +124,23 @@ router.get(
   asyncHandler(async (req, res) => {
     const user = await User.findById(req.user!.userId).select('-passwordHash');
     if (!user) throw new AppError(404, 'User not found.');
+    res.json({ user: formatUserResponse(user) });
+  })
+);
+
+router.patch(
+  '/me',
+  requireAuth,
+  requireRole('guest'),
+  validateBody(updateProfileSchema),
+  asyncHandler(async (req, res) => {
+    const user = await User.findById(req.user!.userId);
+    if (!user) throw new AppError(404, 'User not found.');
+
+    user.fullName = req.body.fullName;
+    user.phone = req.body.phone;
+    await user.save();
+
     res.json({ user: formatUserResponse(user) });
   })
 );
