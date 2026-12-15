@@ -20,6 +20,7 @@ import { KpiCard } from '../components/KpiCard';
 import { StatusBadge } from '../components/StatusBadge';
 import { apiRequest } from '../lib/api';
 import { filterResortsByName } from '../lib/resortSearch.js';
+import { getResortProfileCompleteness } from '../lib/resortProfileCompleteness.js';
 import { copyTextToClipboard } from '../lib/clipboard.js';
 import { getAdminOverviewStats, getAdminSection } from '../lib/adminOverview.js';
 import { formatAccountCreatedAt } from '../lib/accountCreatedAt.js';
@@ -415,7 +416,14 @@ export function AdminDashboard() {
                       No resorts match “{resortSearch}”.
                     </p>
                   ) : (
-                    filteredResorts.map((r) => (
+                    filteredResorts.map((r) => {
+                      const completeness = getResortProfileCompleteness(r);
+                      const completenessStyles = completeness.status === 'complete'
+                        ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                        : completeness.status === 'partial'
+                          ? 'border-amber-200 bg-amber-50 text-amber-800'
+                          : 'border-rose-200 bg-rose-50 text-rose-800';
+                      return (
                       <div
                         key={r._id}
                         className="flex flex-wrap items-center justify-between gap-4 rounded-3xl border border-stone-200 bg-white p-5 shadow-xs"
@@ -432,6 +440,13 @@ export function AdminDashboard() {
                                 {r.name}
                               </h3>
                               <StatusBadge status={r.status} />
+                              <span
+                                role="status"
+                                aria-label={`Profile ${completeness.percentage}% complete`}
+                                className={`rounded-full border px-2.5 py-1 text-[11px] font-semibold ${completenessStyles}`}
+                              >
+                                {completeness.percentage}% Complete
+                              </span>
                             </div>
                             <p className="text-xs text-stone-500">
                               {r.location}, {r.country}
@@ -460,7 +475,8 @@ export function AdminDashboard() {
                           <option value="archived">Archived</option>
                         </select>
                       </div>
-                    ))
+                      );
+                    })
                   )}
                 </div>
 

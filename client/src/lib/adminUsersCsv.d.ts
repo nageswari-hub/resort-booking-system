@@ -5,5 +5,5 @@ export function buildAdminUsersCsv(users: Array<{
   email: string;
   role: UserRole;
   isActive?: boolean;
-  createdAt?: string;
+  createdAt?: string | null;
 }>): string;
