@@ -700,6 +700,57 @@ describe('Resort Booking Platform API', () => {
       ]);
     });
 
+    describe('Staff notifications', () => {
+      const read = (token: string, key: string, resortId?: string) =>
+        request(app).patch('/api/staff/notifications/read').query({ resortId })
+          .set('Authorization', `Bearer ${token}`).send({ key });
+      const overview = (token: string, resortId: string) =>
+        request(app).get('/api/staff/overview').query({ resortId, roomStatus: 'available', ticketStatus: 'resolved' })
+          .set('Authorization', `Bearer ${token}`).expect(200);
+
+      it('persists read status only for the authenticated user', async () => {
+        const booking = await Booking.findOne({ bookingCode: 'AUR-77102B' }).orFail();
+        const resort = String(booking.resortId);
+        const key = `arrival:${booking.id}:${booking.checkIn.getTime()}`;
+        await read(staffToken, key).expect(200);
+        await read(staffToken, key).expect(200);
+        for (const token of [staffToken, adminToken]) {
+          const { body } = await overview(token, resort);
+          expect(body.notifications).toContainEqual(expect.objectContaining({ key, read: token === staffToken }));
+        }
+      });
+
+      it('includes overdue stays, urgent tickets and pending rooms independently of filters', async () => {
+        const stay = await Booking.findOne({ bookingCode: 'AUR-90421A' }).orFail();
+        await stay.updateOne({ checkOut: new Date(Date.now() - 86400000) });
+        const room = await Room.findById(stay.roomId).orFail();
+        const ticket = await ServiceRequest.create({
+          resortId: stay.resortId, reportedBy: stay.guestId, title: 'Test leak', priority: 'urgent',
+        });
+        try {
+          await room.updateOne({ housekeepingStatus: 'dirty' });
+          const { body } = await overview(staffToken, String(stay.resortId));
+          for (const prefix of [`checkout:${stay.id}`, `urgent:${ticket.id}`, `cleaning:${room.id}`]) {
+            expect(body.notifications).toContainEqual(expect.objectContaining({
+              key: expect.stringContaining(prefix), read: false,
+            }));
+          }
+        } finally {
+          await ticket.deleteOne();
+          await room.updateOne({ housekeepingStatus: room.housekeepingStatus });
+        }
+      });
+
+      it('rejects guest access and cross-resort reads even without a resort parameter', async () => {
+        const other = await Resort.findOne({ slug: 'alpenhaus-solitude-sanctuary' }).orFail();
+        const booking = await Booking.findOne({ resortId: other._id, status: 'confirmed' }).orFail();
+        const key = `arrival:${booking.id}:${booking.checkIn.getTime()}`;
+        await read(guestToken, key).expect(403);
+        await read(staffToken, key, other.id).expect(403);
+        await read(staffToken, key).expect(404);
+      });
+    });
+
     describe('Daily operations CSV', () => {
       const url = '/api/staff/daily-operations.csv';
       const date = '2020-04-01';
