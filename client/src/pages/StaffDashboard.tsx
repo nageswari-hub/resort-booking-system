@@ -40,7 +40,7 @@ interface StaffUser {
   email: string;
 }
 
-type BookingDetails = Pick<Booking, '_id' | 'bookingCode' | 'checkIn' | 'checkOut' | 'status' | 'guestsCount'> & {
+type BookingDetails = Pick<Booking, '_id' | 'bookingCode' | 'checkIn' | 'checkOut' | 'status' | 'guestsCount' | 'lateCheckoutStatus' | 'requestedCheckoutTime'> & {
   guestId: string | { fullName: string; email?: string; phone?: string } | null;
   roomId: { roomNumber: string } | null;
   roomTypeId: { name: string } | null;
@@ -55,6 +55,12 @@ interface GuestRequest {
 }
 
 interface StaffOverview {
+  lateCheckouts: Array<Pick<GuestRequest, '_id' | 'guestId' | 'bookingCode'> & {
+    checkOut: string;
+    requestedCheckoutTime: string;
+    lateCheckoutStatus: 'pending' | 'approved' | 'rejected';
+    roomId: Pick<RoomUnit, 'roomNumber'> | null;
+  }>;
   earlyCheckIns: Array<Pick<GuestRequest, '_id' | 'guestId' | 'bookingCode'> & {
     checkIn: string;
     requestedArrivalTime: string;
@@ -221,7 +227,7 @@ export function StaffDashboard() {
   }, []);
   const greeting = staffGreeting(user, data?.resorts, now);
   const [selectedResortId, setSelectedResortId] = useState<string>('');
-  const [tab, setTab] = useState<'desk' | 'rooms' | 'tickets' | 'requests' | 'early'>('desk');
+  const [tab, setTab] = useState<'desk' | 'rooms' | 'tickets' | 'requests' | 'early' | 'late'>('desk');
   const [requestError, setRequestError] = useState('');
   const [loading, setLoading] = useState(true);
   const [filters, setFilters] = useState<FilterState>({
@@ -353,7 +359,7 @@ export function StaffDashboard() {
     await loadOverview();
   };
 
-  const updateRequest = async (id: string, action: 'fulfill-request' | 'early-check-in', body: Record<string, string>) => {
+  const updateRequest = async (id: string, action: 'fulfill-request' | 'early-check-in' | 'late-checkout', body: Record<string, string>) => {
     setActionLoading(id);
     setRequestError('');
     try {
@@ -403,6 +409,7 @@ export function StaffDashboard() {
   };
 
   const bookings = data?.bookings || [];
+  const timeRequests = tab === 'late' ? data?.lateCheckouts : data?.earlyCheckIns;
   const detailGuest = typeof details?.guestId === 'object' ? details.guestId : null;
   const canViewContact = user?.role === 'admin' ||
     ((user?.role === 'staff' || user?.role === 'manager') &&
@@ -546,6 +553,7 @@ export function StaffDashboard() {
           { id: 'tickets', label: `Service Tickets (${tickets.length})` },
           { id: 'requests', label: `Guest Special Requests (${data?.specialRequests.length ?? 0})` },
           { id: 'early', label: `Early Check-in (${data?.earlyCheckIns.length ?? 0})` },
+          { id: 'late', label: `Late Checkout (${data?.lateCheckouts.length ?? 0})` },
         ].map((item) => (
           <button
             key={item.id}
@@ -877,32 +885,38 @@ export function StaffDashboard() {
             </table>
           )}
         </div>
-      ) : tab === 'early' ? (
-        <section aria-label="Early check-in requests" className="mt-6 space-y-3">
+      ) : tab === 'early' || tab === 'late' ? (
+        <section aria-label={tab === 'late' ? 'Late checkout requests' : 'Early check-in requests'} className="mt-6 space-y-3">
           {requestError && <p role="alert" className="text-sm text-rose-700">{requestError}</p>}
-          {!data?.earlyCheckIns.length ? (
-            <p className="text-sm text-stone-600">No early check-in requests for confirmed bookings.</p>
-          ) : <p className="text-sm text-stone-600">Times are local to the resort. Approval leaves the guest booked until front desk check-in.</p>}
-          {data?.earlyCheckIns.map(item => {
-            const ready = item.roomId?.isActive && item.roomId.housekeepingStatus === 'available';
-            const eligible = ready && item.checkIn.slice(0, 10) >= operationsDay;
+          {!timeRequests?.length ? (
+            <p className="text-sm text-stone-600">{tab === 'late' ? 'No late checkout requests for active stays.' : 'No early check-in requests for confirmed bookings.'}</p>
+          ) : <p className="text-sm text-stone-600">Times are local to the resort. {tab === 'late'
+            ? 'Approval updates the scheduled checkout time. The guest stays checked in.'
+            : 'Approval leaves the guest booked until front desk check-in.'}</p>}
+          {timeRequests?.map(item => {
+            const late = 'lateCheckoutStatus' in item;
+            const action = late ? 'late-checkout' : 'early-check-in';
+            const status = late ? item.lateCheckoutStatus : item.earlyCheckInStatus;
+            const date = late ? item.checkOut : item.checkIn;
+            const ready = late || (item.roomId?.isActive && item.roomId.housekeepingStatus === 'available');
+            const eligible = ready && date.slice(0, 10) >= operationsDay;
             return (
               <article key={item._id} className="flex flex-wrap items-center gap-4 rounded-2xl border border-stone-200 bg-white p-5 shadow-xs">
                 <div className="flex-1 basis-60">
                   <h3 className="font-semibold text-[#0F2926]">{item.guestId?.fullName || 'Guest'}
                     <span className="ml-3 font-mono text-xs text-[#9E7840]">{item.bookingCode}</span>
                   </h3>
-                  <p className="mt-1 text-sm text-stone-600">Requested arrival · {formatDateShort(item.checkIn)} at <strong>{item.requestedArrivalTime}</strong></p>
+                  <p className="mt-1 text-sm text-stone-600">Requested {late ? 'checkout' : 'arrival'} · {formatDateShort(date)} at <strong>{late ? item.requestedCheckoutTime : item.requestedArrivalTime}</strong></p>
                 </div>
-                <span className="text-sm text-stone-600">Room {item.roomId?.roomNumber || 'unassigned'} · {ready ? 'Ready' : 'Not ready'}</span>
-                <StatusBadge status={item.earlyCheckInStatus} />
-                {item.earlyCheckInStatus === 'pending' && (
+                <span className="text-sm text-stone-600">Room {item.roomId?.roomNumber || 'unassigned'}{!late && (ready ? ' · Ready' : ' · Not ready')}</span>
+                <StatusBadge status={status} />
+                {status === 'pending' && (
                   <div className="flex gap-2">
                     <button disabled={!eligible || !!actionLoading || loading}
-                      onClick={() => updateRequest(item._id, 'early-check-in', { decision: 'approved' })}
+                      onClick={() => updateRequest(item._id, action, { decision: 'approved' })}
                       className="cursor-pointer rounded-full bg-[#0F2926] px-4 py-2 text-xs font-semibold text-white disabled:opacity-40">Approve</button>
                     <button disabled={!!actionLoading || loading}
-                      onClick={() => updateRequest(item._id, 'early-check-in', { decision: 'rejected' })}
+                      onClick={() => updateRequest(item._id, action, { decision: 'rejected' })}
                       className="cursor-pointer rounded-full border border-rose-200 px-4 py-2 text-xs font-semibold text-rose-700 disabled:opacity-40">Reject</button>
                   </div>
                 )}
@@ -1077,7 +1091,7 @@ export function StaffDashboard() {
             <dt>Room type</dt><dd>{details.roomTypeId?.name || 'Unavailable'}</dd>
             <dt>Guest count</dt><dd>{details.guestsCount ?? '—'}</dd>
             <dt>Arrival date</dt><dd>{formatDateShort(details.checkIn)}</dd>
-            <dt>Departure date</dt><dd>{formatDateShort(details.checkOut)}</dd>
+            <dt>Departure date</dt><dd>{formatDateShort(details.checkOut)}{details.lateCheckoutStatus === 'approved' && ` · ${details.requestedCheckoutTime}`}</dd>
             <dt>Status</dt><dd><StatusBadge status={details.status} /></dd>
           </dl>
         )}
