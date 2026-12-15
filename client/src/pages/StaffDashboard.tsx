@@ -27,6 +27,7 @@ import {
 } from 'lucide-react';
 import { DashboardShell } from '../components/DashboardShell';
 import { ShiftHandover } from '../components/ShiftHandover';
+import { StaffActivityLog } from '../components/StaffActivityLog';
 import { useAuth } from '../context/AuthContext';
 import { staffGreeting } from '../lib/staffGreeting';
 import { overdueCheckouts, overdueItems, type CheckoutDeadline } from '../lib/overdueCheckouts';
@@ -302,7 +303,7 @@ export function StaffDashboard() {
   }, []);
   const greeting = staffGreeting(user, data?.resorts, now);
   const [selectedResortId, setSelectedResortId] = useState<string>('');
-  const [tab, setTab] = useState<'desk' | 'rooms' | 'tickets' | 'requests' | 'early' | 'late' | 'handover'>('desk');
+  const [tab, setTab] = useState<'desk' | 'rooms' | 'tickets' | 'requests' | 'early' | 'late' | 'handover' | 'activity'>('desk');
   const [requestError, setRequestError] = useState('');
   const reportDialog = useRef<HTMLDialogElement>(null);
   const [reportRoom, setReportRoom] = useState<RoomUnit | null>(null);
@@ -693,6 +694,7 @@ export function StaffDashboard() {
           { id: 'early', label: `Early Check-in (${data?.earlyCheckIns.length ?? 0})` },
           { id: 'late', label: `Late Checkout (${data?.lateCheckouts.length ?? 0})` },
           { id: 'handover', label: 'Shift Handover' },
+          { id: 'activity', label: 'Activity Log' },
         ].map((item) => (
           <button
             key={item.id}
@@ -1026,6 +1028,9 @@ export function StaffDashboard() {
             </table>
           )}
         </div>
+      ) : tab === 'activity' ? (
+        selectedResortId ? <StaffActivityLog key={selectedResortId} resortId={selectedResortId} />
+          : <p className="mt-6 text-sm text-stone-600">Select a resort to view activity.</p>
       ) : tab === 'handover' ? (
         selectedResortId ? <ShiftHandover key={selectedResortId} resortId={selectedResortId} />
           : <p className="mt-6 text-sm text-stone-600">Select a resort to view and add handover notes.</p>

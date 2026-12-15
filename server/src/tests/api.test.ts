@@ -8,6 +8,7 @@ import { Room } from '../models/Room.js';
 import { Resort } from '../models/Resort.js';
 import { Booking } from '../models/Booking.js';
 import { ServiceRequest } from '../models/ServiceRequest.js';
+import { AuditLog } from '../models/AuditLog.js';
 import { env } from '../config/env.js';
 
 let mongod: MongoMemoryServer;
@@ -1526,6 +1527,55 @@ describe('Resort Booking Platform API', () => {
         .set('Authorization', `Bearer ${adminToken}`);
       expect(res.status).toBe(200);
       expect(res.body.activeResortId).toBe(zermatt._id);
+    });
+  });
+
+  describe('Operational activity log', () => {
+    const path = '/api/staff/activity';
+    const activity = (token = staffToken) => request(app).get(path).set('Authorization', `Bearer ${token}`);
+
+    it('returns only recorded resort activity, newest first, with combined UTC date and type filters', async () => {
+      const actor = await mongoose.model('User').findOne({ email: 'staff@aurelia.com' }).orFail();
+      const scope = { resortId: actor.assignedResortId };
+      const booking = await Booking.findOne(scope).orFail();
+      const room = await Room.findOne(scope).orFail();
+      const ticket = await ServiceRequest.findOne(scope).orFail();
+      const outside = await Room.findOne({ roomNumber: '402' }).orFail();
+      const date = '2020-04-15';
+      const entry = (action: string, entityType: string, entityId: string, time: string) => ({
+        action, entityType, entityId, actorId: actor.id, actorRole: 'staff', actorEmail: actor.email,
+        createdAt: new Date(`${date}T${time}Z`), details: 'Test activity',
+      });
+      const logs = await AuditLog.insertMany([
+        entry('GUEST_CHECKED_IN', 'Booking', booking.id, '00:00:00'),
+        entry('SERVICE_TICKET_UPDATED', 'ServiceRequest', ticket.id, '12:30:00'),
+        entry('GUEST_CHECKED_OUT', 'Booking', booking.id, '23:59:59.999'),
+        entry('CLEANING_ASSIGNED', 'Room', room.id, '10:00:00'),
+        entry('ROOM_STATUS_UPDATED', 'Room', outside.id, '10:01:00'),
+        entry('ROOM_STATUS_UPDATED', 'Room', new mongoose.Types.ObjectId().toString(), '10:02:00'),
+        entry('BOOKING_CREATED', 'Booking', booking.id, '11:00:00'),
+      ]);
+      try {
+        const { body } = await activity().query({ date }).expect(200);
+        expect(body.events.map((e: { action: string }) => e.action)).toEqual([
+          'GUEST_CHECKED_OUT', 'SERVICE_TICKET_UPDATED', 'CLEANING_ASSIGNED', 'GUEST_CHECKED_IN',
+        ]);
+        expect(body.events[0]).toMatchObject({ actor: actor.fullName, createdAt: date + 'T23:59:59.999Z' });
+        const filtered = await activity().query({ date, type: 'housekeeping' }).expect(200);
+        expect(filtered.body.events).toEqual([body.events[2]]);
+        expect((await activity().query({ date: '2020-04-16' }).expect(200)).body.events).toEqual([]);
+      } finally {
+        await AuditLog.deleteMany({ _id: { $in: logs.map(log => log._id) } });
+      }
+    });
+
+    it('blocks guests, anonymous users and resort overrides and validates activity filters', async () => {
+      const other = await Resort.findOne({ slug: 'alpenhaus-solitude-sanctuary' }).orFail();
+      await request(app).get(path).expect(401);
+      await activity(guestToken).expect(403);
+      await activity().query({ resortId: other.id }).expect(403);
+      await activity().query({ date: '2026-02-30' }).expect(400);
+      await activity().query({ type: 'admin' }).expect(400);
     });
   });
 

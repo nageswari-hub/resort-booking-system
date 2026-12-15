@@ -53,6 +53,48 @@ function staffResortId(req: Request) {
   return getScopedResortId(req, requested as string | undefined);
 }
 
+const ticketActions = ['SERVICE_REQUEST_CREATED', 'SERVICE_TICKET_UPDATED'];
+const activityFilters = z.object({
+  type: z.enum(['check-in', 'checkout', 'housekeeping', 'ticket']).optional(),
+  date: z.string().date().optional(),
+  page: z.coerce.number().int().positive().max(100000).default(1),
+});
+
+router.get('/activity', asyncHandler(async (req, res) => {
+  const resortId = staffResortId(req);
+  if (!resortId) throw new AppError(400, 'Select a resort to view activity.');
+  const { type, date, page } = activityFilters.parse(req.query);
+  const start = date ? new Date(date) : null;
+  const pageSize = 25;
+
+  // Audit logs have no resort field. Scope by the recorded entity, not the actor's current assignment.
+  const [bookings, rooms, tickets] = await Promise.all([
+    !type || type === 'check-in' || type === 'checkout' ? Booking.distinct('_id', { resortId }) : [],
+    !type || type === 'housekeeping' ? Room.distinct('_id', { resortId }) : [],
+    !type || type === 'ticket' ? ServiceRequest.distinct('_id', { resortId }) : [],
+  ]);
+  const bookingActions = type === 'check-in' ? ['GUEST_CHECKED_IN'] : type === 'checkout'
+    ? ['GUEST_CHECKED_OUT'] : ['GUEST_CHECKED_IN', 'GUEST_CHECKED_OUT'];
+  const logs = await AuditLog.find({
+    createdAt: start ? { $gte: start, $lt: new Date(start.getTime() + 86400000) } : { $type: 'date' },
+    $or: [
+      { entityType: 'Booking', entityId: { $in: bookings.map(String) }, action: { $in: bookingActions } },
+      { entityType: 'Room', entityId: { $in: rooms.map(String) }, action: { $in: ['ROOM_STATUS_UPDATED', 'CLEANING_ASSIGNED', 'CLEANING_REASSIGNED'] } },
+      { entityType: 'ServiceRequest', entityId: { $in: tickets.map(String) }, action: { $in: ticketActions } },
+    ],
+  }).select('action details createdAt actorId actorRole')
+    .populate<{ actorId: { fullName: string } | null }>('actorId', 'fullName')
+    .sort({ createdAt: -1, _id: -1 }).skip((page - 1) * pageSize).limit(pageSize + 1).lean();
+
+  res.json({
+    hasMore: logs.length > pageSize,
+    events: logs.slice(0, pageSize).map(log => ({
+      _id: log._id, action: log.action, details: log.details, createdAt: log.createdAt,
+      actor: log.actorRole === 'guest' ? 'Guest' : log.actorId?.fullName || null,
+    })),
+  });
+}));
+
 router.get('/handover-notes', asyncHandler(async (req, res) => {
   const resortId = staffResortId(req);
   if (!resortId) throw new AppError(400, 'Select a resort to view handover notes.');
@@ -237,7 +279,7 @@ router.get(
     const ticketLogs = await AuditLog.find({
       entityType: 'ServiceRequest',
       entityId: { $in: tickets.map(ticket => String(ticket._id)) },
-      action: { $in: ['SERVICE_REQUEST_CREATED', 'SERVICE_TICKET_UPDATED'] },
+      action: { $in: ticketActions },
     }).select('entityId action details createdAt actorId actorRole actorEmail')
       .populate<{ actorId: { fullName: string } | null }>('actorId', 'fullName')
       .sort({ createdAt: 1, _id: 1 }).lean();
