@@ -1591,4 +1591,113 @@ router.patch(
   })
 );
 
+router.get(
+  '/maintenance-calendar',
+  asyncHandler(async (req, res) => {
+    const isAdmin = req.user?.role === 'admin';
+    const assignedResortId = req.user?.assignedResortId;
+    if (!isAdmin && !assignedResortId) {
+      throw new AppError(403, 'No resort assigned to this manager account');
+    }
+    const resortId = isAdmin ? (req.query.resortId as string | undefined) : assignedResortId;
+    if (!resortId) {
+      return res.json({ startDate: '', endDate: '', maintenanceRooms: [], dailyCapacity: [] });
+    }
+
+    const todayStr = new Date().toISOString().slice(0, 10);
+    const defaultEnd = new Date();
+    defaultEnd.setUTCDate(defaultEnd.getUTCDate() + 13);
+    const startStr = (req.query.startDate as string | undefined) || todayStr;
+    const endStr = (req.query.endDate as string | undefined) || defaultEnd.toISOString().slice(0, 10);
+
+    const windowStart = new Date(`${startStr}T00:00:00.000Z`);
+    const windowEndInclusive = new Date(`${endStr}T00:00:00.000Z`);
+    if (Number.isNaN(windowStart.getTime()) || Number.isNaN(windowEndInclusive.getTime())) {
+      throw new AppError(400, 'Invalid date format. Use YYYY-MM-DD.');
+    }
+    if (windowStart > windowEndInclusive) {
+      throw new AppError(400, 'startDate must be before or equal to endDate.');
+    }
+    const diffDays = Math.round((windowEndInclusive.getTime() - windowStart.getTime()) / 86400000) + 1;
+    if (diffDays > 62) {
+      throw new AppError(400, 'Date range cannot exceed 62 days.');
+    }
+
+    const windowEndExclusive = new Date(windowEndInclusive);
+    windowEndExclusive.setUTCDate(windowEndExclusive.getUTCDate() + 1);
+
+    const roomTypeFilter = req.query.roomTypeId as string | undefined;
+    const roomQuery: Record<string, unknown> = { resortId };
+    if (roomTypeFilter) roomQuery.roomTypeId = roomTypeFilter;
+
+    const [rooms, bookings] = await Promise.all([
+      Room.find(roomQuery).populate('roomTypeId', 'name').sort({ roomNumber: 1 }).lean(),
+      Booking.find({
+        resortId,
+        status: { $in: ['pending', 'confirmed', 'checked_in'] },
+        checkIn: { $lt: windowEndExclusive },
+        checkOut: { $gt: windowStart },
+      })
+        .select('roomTypeId assignedRoomId checkIn checkOut bookingCode')
+        .lean(),
+    ]);
+
+    const maintenanceRooms = rooms
+      .filter((r) => r.housekeepingStatus === 'maintenance' || r.isActive === false)
+      .map((r) => {
+        const rid = r._id.toString();
+        const rtName =
+          r.roomTypeId && typeof r.roomTypeId === 'object' && 'name' in r.roomTypeId
+            ? String((r.roomTypeId as { name: string }).name)
+            : 'Category';
+        const overlappingBookings = bookings
+          .filter((b) => b.assignedRoomId && b.assignedRoomId.toString() === rid)
+          .map((b) => b.bookingCode);
+        return {
+          roomId: rid,
+          roomNumber: r.roomNumber,
+          floor: r.floor,
+          roomTypeName: rtName,
+          status: r.housekeepingStatus,
+          isActive: r.isActive !== false,
+          notes: r.notes || '',
+          hasBookingConflict: overlappingBookings.length > 0,
+          overlappingBookings,
+        };
+      });
+
+    const totalRooms = rooms.length;
+    const maintenanceBlockedRooms = maintenanceRooms.length;
+    const sellableRooms = Math.max(0, totalRooms - maintenanceBlockedRooms);
+
+    const dailyCapacity = [];
+    for (let i = 0; i < diffDays; i++) {
+      const dayStart = new Date(windowStart);
+      dayStart.setUTCDate(dayStart.getUTCDate() + i);
+      const dayEnd = new Date(dayStart);
+      dayEnd.setUTCDate(dayEnd.getUTCDate() + 1);
+
+      const bookedRooms = bookings.filter(
+        (b) => new Date(b.checkIn) < dayEnd && new Date(b.checkOut) > dayStart
+      ).length;
+      const availableRooms = Math.max(0, sellableRooms - bookedRooms);
+
+      dailyCapacity.push({
+        date: dayStart.toISOString().slice(0, 10),
+        totalRooms,
+        availableRooms,
+        bookedRooms,
+        maintenanceBlockedRooms,
+      });
+    }
+
+    res.json({
+      startDate: startStr,
+      endDate: endStr,
+      maintenanceRooms,
+      dailyCapacity,
+    });
+  })
+);
+
 export default router;
