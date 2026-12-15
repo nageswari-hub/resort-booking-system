@@ -117,18 +117,20 @@ router.get(
     // Keep daily totals independent of list filters and result limits.
     const endOfWeek = new Date(startOfToday);
     endOfWeek.setUTCDate(endOfWeek.getUTCDate() + 7);
-    const upcoming = (field: 'checkIn' | 'checkOut', status: string) =>
-      Booking.find({ ...resortFilter, status, [field]: { $gte: startOfToday, $lt: endOfWeek } })
-        .select('bookingCode guestId roomId roomTypeId guestsCount checkIn checkOut status lateCheckoutStatus requestedCheckoutTime')
-        .populate('guestId', guestContactFields)
-        .populate('roomId', 'roomNumber')
+    const weeklyBookings = (field: 'checkIn' | 'checkOut', status: string) =>
+      Booking.find({ ...resortFilter, status, ...(field === 'checkOut'
+        ? { checkOut: { $lt: endOfWeek }, checkedOutAt: null }
+        : { checkIn: { $gte: startOfToday, $lt: endOfWeek } }) })
+        .select('bookingCode resortId guestId roomId roomTypeId guestsCount checkIn checkOut status lateCheckoutStatus requestedCheckoutTime')
+        .populate<{ guestId: { fullName: string } | null }>('guestId', guestContactFields)
+        .populate<{ roomId: { roomNumber: string } | null }>('roomId', 'roomNumber')
         .populate('roomTypeId', 'name')
         .sort({ [field]: 1, bookingCode: 1 })
         .lean();
-    const [upcomingArrivals, upcomingDepartures, checkIns, checkouts, pendingTickets,
+    const [upcomingArrivals, activeDepartures, checkIns, checkouts, pendingTickets,
       earlyCheckIns, lateCheckouts, specialRequests, resorts, bookings, rooms, tickets, staffUsers] = await Promise.all([
-      upcoming('checkIn', arrivals.status),
-      upcoming('checkOut', departures.status),
+      weeklyBookings('checkIn', arrivals.status),
+      weeklyBookings('checkOut', departures.status),
       Booking.countDocuments({ ...resortFilter, checkedInAt: today }),
       Booking.countDocuments({ ...resortFilter, checkedOutAt: today }),
       ServiceRequest.countDocuments({ ...resortFilter, status: { $ne: 'resolved' } }),
@@ -149,7 +151,7 @@ router.get(
         .populate('guestId', 'fullName')
         .sort({ specialRequestsFulfilled: 1, checkIn: 1 })
         .lean(),
-      Resort.find({ status: { $ne: 'archived' }, ...(staffScope ? { _id: resortId } : {}) }).select('name location').lean(),
+      Resort.find({ status: { $ne: 'archived' }, ...(staffScope ? { _id: resortId } : {}) }).select('name location checkOutTime').lean(),
       Booking.find(bookingQuery)
         .populate('guestId', guestContactFields)
         .populate('roomTypeId', 'name category')
@@ -224,12 +226,25 @@ router.get(
     // Apply limit after filtering
     filteredBookings = filteredBookings.slice(0, 80);
 
+    const upcomingDepartures = activeDepartures.filter(b => b.checkOut >= startOfToday);
+    const checkoutTimes = new Map(resorts.map(r => [String(r._id), r.checkOutTime]));
+    // Normal bookings store a date at noon UTC. Only approved extensions override the resort hour.
+    const checkoutDeadlines = activeDepartures.filter(b => b.checkOut < endOfToday).map(b => {
+      const time = b.lateCheckoutStatus === 'approved' ? b.requestedCheckoutTime : checkoutTimes.get(String(b.resortId));
+      const due = new Date(b.checkOut);
+      if (time) {
+        const [hours, minutes] = time.split(':').map(Number);
+        due.setUTCHours(hours, minutes, 0, 0);
+      }
+      return { _id: b._id, guestName: b.guestId?.fullName, roomNumber: b.roomId?.roomNumber, due };
+    });
     const expectedArrivals = upcomingArrivals.filter(b => b.checkIn < endOfToday).length;
     const expectedDepartures = upcomingDepartures.filter(b => b.checkOut < endOfToday).length;
     res.json({
       activeResortId: resortId || null,
       upcomingArrivals,
       upcomingDepartures,
+      checkoutDeadlines,
       operations: { expectedArrivals, expectedDepartures, checkIns, checkouts, pendingTickets },
       resorts,
       bookings: filteredBookings,

@@ -967,6 +967,35 @@ describe('Resort Booking Platform API', () => {
       expect(res.body.operations.expectedDepartures).toBe(1);
     });
 
+    it('keeps past active stays in checkout alerts independently of filters and excludes other resorts and inactive bookings', async () => {
+      const yesterday = new Date(Date.now() - 86400000);
+      yesterday.setUTCHours(9, 0, 0, 0);
+      const stay = await Booking.findOneAndUpdate({ bookingCode: 'AUR-90421A' }, {
+        checkOut: yesterday, lateCheckoutStatus: 'pending', requestedCheckoutTime: '16:00',
+      }).orFail();
+      await Booking.updateOne({ bookingCode: 'AUR-55210C' }, { checkOut: yesterday });
+      await Booking.updateOne({ bookingCode: 'AUR-77102B' }, { status: 'cancelled', checkOut: yesterday });
+      const res = await request(app).get('/api/staff/overview?view=arrivals')
+        .set('Authorization', `Bearer ${staffToken}`).expect(200);
+      expect(res.body.checkoutDeadlines).toEqual([{
+        _id: stay.id, guestName: expect.any(String), roomNumber: '101',
+        due: yesterday.toISOString().slice(0, 11) + '12:00:00.000Z',
+      }]);
+      expect(res.body.upcomingDepartures).toEqual([]);
+      expect((await Booking.findById(stay.id))?.status).toBe('checked_in');
+    });
+
+    it('uses the approved departure hour instead of standard checkout for active stays', async () => {
+      const today = new Date();
+      today.setUTCHours(15, 30, 0, 0);
+      await Booking.updateOne({ bookingCode: 'AUR-90421A' }, {
+        checkOut: today, lateCheckoutStatus: 'approved', requestedCheckoutTime: '15:30',
+      });
+      const res = await request(app).get('/api/staff/overview')
+        .set('Authorization', `Bearer ${staffToken}`).expect(200);
+      expect(res.body.checkoutDeadlines).toEqual([expect.objectContaining({ due: today.toISOString() })]);
+    });
+
     it('excludes overdue, completed and out-of-window departures', async () => {
       const boundary = new Date();
       boundary.setUTCHours(0, 0, 0, 0);

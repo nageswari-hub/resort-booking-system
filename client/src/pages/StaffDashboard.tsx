@@ -28,6 +28,7 @@ import {
 import { DashboardShell } from '../components/DashboardShell';
 import { useAuth } from '../context/AuthContext';
 import { staffGreeting } from '../lib/staffGreeting';
+import { overdueCheckouts, type CheckoutDeadline } from '../lib/overdueCheckouts';
 import { KpiCard } from '../components/KpiCard';
 import { StatusBadge } from '../components/StatusBadge';
 import { apiRequest } from '../lib/api';
@@ -55,6 +56,7 @@ interface GuestRequest {
 }
 
 interface StaffOverview {
+  checkoutDeadlines: CheckoutDeadline[];
   lateCheckouts: Array<Pick<GuestRequest, '_id' | 'guestId' | 'bookingCode'> & {
     checkOut: string;
     requestedCheckoutTime: string;
@@ -409,6 +411,7 @@ export function StaffDashboard() {
   };
 
   const bookings = data?.bookings || [];
+  const overdue = overdueCheckouts(data?.checkoutDeadlines ?? [], now);
   const timeRequests = tab === 'late' ? data?.lateCheckouts : data?.earlyCheckIns;
   const detailGuest = typeof details?.guestId === 'object' ? details.guestId : null;
   const canViewContact = user?.role === 'admin' ||
@@ -448,6 +451,23 @@ export function StaffDashboard() {
         )
       }
     >
+      {overdue.length > 0 && (
+        <section aria-label="Overdue checkouts" className="mb-5 rounded-2xl border border-rose-200 bg-rose-50 px-5 py-4 text-rose-900">
+          <h2 className="flex items-center gap-2 font-semibold">
+            <AlertCircle className="h-5 w-5" /> Overdue checkouts ({overdue.length})
+          </h2>
+          <ul className="mt-2 divide-y divide-rose-200">
+            {overdue.map(stay => (
+              <li key={stay._id} className="flex flex-wrap items-center gap-x-4 gap-y-1 py-2 text-sm">
+                <strong>{stay.guestName || 'Guest'}</strong>
+                <span>Room {stay.roomNumber || 'unassigned'}</span>
+                <span>Due {formatDateShort(stay.due)} at {stay.due.slice(11, 16)} UTC</span>
+                <strong className="sm:ml-auto">{stay.duration} overdue</strong>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
       <h2 className="text-lg font-semibold text-[#0F2926]">Today’s operations (UTC)</h2>
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <KpiCard
