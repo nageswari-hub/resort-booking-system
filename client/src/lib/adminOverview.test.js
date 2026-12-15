@@ -5,10 +5,11 @@ import { adminNavigation, getAdminOverviewStats, getAdminSection } from './admin
 describe('admin navigation and overview', () => {
   it('provides all requested admin sections and resolves their active route', () => {
     assert.deepEqual(adminNavigation.map((item) => item.id), [
-      'overview', 'users', 'resorts', 'bookings', 'audit', 'monitoring',
+      'overview', 'analytics', 'users', 'resorts', 'bookings', 'audit', 'monitoring',
     ]);
     assert.equal(getAdminSection('/admin'), 'overview');
     assert.equal(getAdminSection('/admin/users'), 'users');
+    assert.equal(getAdminSection('/admin/analytics'), 'analytics');
     assert.equal(getAdminSection('/admin/bookings'), 'bookings');
   });
 

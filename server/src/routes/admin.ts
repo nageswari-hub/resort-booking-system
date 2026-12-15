@@ -37,6 +37,10 @@ const updateUserRoleSchema = z.object({
   isActive: z.boolean().optional(),
 });
 
+const adminAnalyticsQuerySchema = z.object({
+  days: z.enum(['7', '30', '90']).default('30'),
+});
+
 router.get(
   '/overview',
   asyncHandler(async (_req, res) => {
@@ -80,6 +84,63 @@ router.get(
           auditLogs: auditLogs.length,
         },
       },
+    });
+  })
+);
+
+router.get(
+  '/analytics',
+  asyncHandler(async (req, res) => {
+    const { days: requestedDays } = adminAnalyticsQuerySchema.parse(req.query);
+    const days = Number(requestedDays);
+    const todayUtc = new Date();
+    const endExclusive = new Date(
+      Date.UTC(todayUtc.getUTCFullYear(), todayUtc.getUTCMonth(), todayUtc.getUTCDate() + 1)
+    );
+    const startInclusive = new Date(endExclusive);
+    startInclusive.setUTCDate(startInclusive.getUTCDate() - days);
+    const dateRange = { $gte: startInclusive, $lt: endExclusive };
+    const groupByUtcDate = {
+      $dateToString: { format: '%Y-%m-%d', date: '$createdAt', timezone: 'UTC' },
+    };
+
+    const [bookingCounts, userCounts, resortCounts] = await Promise.all([
+      Booking.aggregate([
+        { $match: { createdAt: dateRange } },
+        { $group: { _id: groupByUtcDate, count: { $sum: 1 } } },
+      ]),
+      User.aggregate([
+        { $match: { createdAt: dateRange } },
+        { $group: { _id: groupByUtcDate, count: { $sum: 1 } } },
+      ]),
+      Resort.aggregate([
+        { $match: { createdAt: dateRange } },
+        { $group: { _id: groupByUtcDate, count: { $sum: 1 } } },
+      ]),
+    ]);
+
+    const countMap = (rows: Array<{ _id: string; count: number }>) =>
+      new Map(rows.map((row) => [row._id, row.count]));
+    const bookingsByDate = countMap(bookingCounts);
+    const usersByDate = countMap(userCounts);
+    const resortsByDate = countMap(resortCounts);
+    const trends = Array.from({ length: days }, (_, index) => {
+      const date = new Date(startInclusive);
+      date.setUTCDate(date.getUTCDate() + index);
+      const key = date.toISOString().slice(0, 10);
+      return {
+        date: key,
+        bookings: bookingsByDate.get(key) || 0,
+        userRegistrations: usersByDate.get(key) || 0,
+        resortCreations: resortsByDate.get(key) || 0,
+      };
+    });
+
+    res.json({
+      days,
+      startDate: trends[0]?.date,
+      endDate: trends[trends.length - 1]?.date,
+      trends,
     });
   })
 );
