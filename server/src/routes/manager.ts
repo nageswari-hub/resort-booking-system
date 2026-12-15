@@ -8,6 +8,7 @@ import { Resort } from '../models/Resort.js';
 import { RoomType } from '../models/RoomType.js';
 import { Room } from '../models/Room.js';
 import { Booking } from '../models/Booking.js';
+import { RateTemplate } from '../models/RateTemplate.js';
 import { PricingRule } from '../models/PricingRule.js';
 import { asyncHandler, AppError } from '../middleware/errorHandler.js';
 import { getScopedResortId, requireAuth, requireRole } from '../middleware/auth.js';
@@ -1226,6 +1227,230 @@ router.get(
       byRoomType,
       daily,
     });
+  })
+);
+
+const rateTemplateSchema = z.object({
+  resortId: z.string().min(1).optional(),
+  name: z.string().trim().min(2).max(100),
+  description: z.string().trim().max(500).optional(),
+  multiplier: z.number().min(0.3).max(5.0),
+  fixedAdjustment: z.number().default(0),
+  status: z.enum(['draft', 'active', 'inactive']).optional(),
+});
+
+const updateRateTemplateSchema = z.object({
+  name: z.string().trim().min(2).max(100).optional(),
+  description: z.string().trim().max(500).optional(),
+  multiplier: z.number().min(0.3).max(5.0).optional(),
+  fixedAdjustment: z.number().optional(),
+  status: z.enum(['draft', 'active', 'inactive']).optional(),
+});
+
+const applyTemplateSchema = z.object({
+  roomTypeIds: z.array(z.string().min(1)).default([]),
+  startDate: z.string().min(1),
+  endDate: z.string().min(1),
+  confirm: z.boolean().default(false),
+});
+
+router.get(
+  '/rate-templates',
+  asyncHandler(async (req, res) => {
+    const requestedResortId = req.query.resortId as string | undefined;
+    if (
+      req.user?.role !== 'admin' &&
+      requestedResortId &&
+      req.user?.assignedResortId &&
+      requestedResortId !== req.user.assignedResortId
+    ) {
+      throw new AppError(403, 'You can only view rate templates for your assigned resort');
+    }
+    const resortId = getScopedResortId(req, requestedResortId);
+    const templates = await RateTemplate.find(resortId ? { resortId } : {})
+      .sort({ updatedAt: -1 })
+      .lean();
+    res.json({ templates });
+  })
+);
+
+router.post(
+  '/rate-templates',
+  validateBody(rateTemplateSchema),
+  asyncHandler(async (req, res) => {
+    const isAdmin = req.user?.role === 'admin';
+    const assignedResortId = req.user?.assignedResortId;
+    if (!isAdmin) {
+      if (!assignedResortId) throw new AppError(403, 'No resort assigned to this manager account');
+      if (req.body.resortId && req.body.resortId !== assignedResortId) {
+        throw new AppError(403, 'You can only create rate templates for your assigned resort');
+      }
+    }
+    const targetResortId = isAdmin ? req.body.resortId : assignedResortId;
+    if (!targetResortId) throw new AppError(400, 'resortId is required');
+
+    const template = await RateTemplate.create({
+      resortId: targetResortId,
+      name: req.body.name,
+      description: req.body.description ?? '',
+      multiplier: req.body.multiplier,
+      fixedAdjustment: req.body.fixedAdjustment ?? 0,
+      status: req.body.status ?? 'draft',
+      createdBy: req.user?.userId,
+    });
+
+    await recordAudit({
+      req,
+      action: 'RATE_TEMPLATE_CREATED',
+      entityType: 'RateTemplate',
+      entityId: template._id.toString(),
+      details: `${template.name} (×${template.multiplier})`,
+    });
+
+    res.status(201).json({ template });
+  })
+);
+
+router.patch(
+  '/rate-templates/:id',
+  validateBody(updateRateTemplateSchema),
+  asyncHandler(async (req, res) => {
+    const existing = await RateTemplate.findById(req.params.id);
+    if (!existing) throw new AppError(404, 'Rate template not found.');
+
+    if (
+      req.user?.role !== 'admin' &&
+      (!req.user?.assignedResortId || existing.resortId.toString() !== req.user.assignedResortId)
+    ) {
+      throw new AppError(403, 'You can only edit rate templates for your assigned resort');
+    }
+
+    Object.assign(existing, req.body);
+    await existing.save();
+
+    await recordAudit({
+      req,
+      action: 'RATE_TEMPLATE_UPDATED',
+      entityType: 'RateTemplate',
+      entityId: existing._id.toString(),
+      details: `Updated ${existing.name}`,
+    });
+
+    res.json({ template: existing });
+  })
+);
+
+router.delete(
+  '/rate-templates/:id',
+  asyncHandler(async (req, res) => {
+    const existing = await RateTemplate.findById(req.params.id);
+    if (!existing) throw new AppError(404, 'Rate template not found.');
+
+    if (
+      req.user?.role !== 'admin' &&
+      (!req.user?.assignedResortId || existing.resortId.toString() !== req.user.assignedResortId)
+    ) {
+      throw new AppError(403, 'You can only delete rate templates for your assigned resort');
+    }
+
+    await existing.deleteOne();
+
+    await recordAudit({
+      req,
+      action: 'RATE_TEMPLATE_DELETED',
+      entityType: 'RateTemplate',
+      entityId: req.params.id,
+      details: `Deleted ${existing.name}`,
+    });
+
+    res.json({ success: true });
+  })
+);
+
+router.post(
+  '/rate-templates/:id/apply',
+  validateBody(applyTemplateSchema),
+  asyncHandler(async (req, res) => {
+    const template = await RateTemplate.findById(req.params.id).lean();
+    if (!template) throw new AppError(404, 'Rate template not found.');
+
+    if (
+      req.user?.role !== 'admin' &&
+      (!req.user?.assignedResortId || template.resortId.toString() !== req.user.assignedResortId)
+    ) {
+      throw new AppError(403, 'You can only apply rate templates for your assigned resort');
+    }
+
+    const start = new Date(`${req.body.startDate}T00:00:00.000Z`);
+    const end = new Date(`${req.body.endDate}T00:00:00.000Z`);
+    if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || start > end) {
+      throw new AppError(400, 'Invalid date range. startDate must be before or equal to endDate.');
+    }
+
+    const targets: Array<string | null> =
+      req.body.roomTypeIds.length > 0 ? req.body.roomTypeIds : [null];
+
+    const overlappingRules = await PricingRule.find({
+      resortId: template.resortId,
+      active: true,
+      startDate: { $lte: end },
+      endDate: { $gte: start },
+    })
+      .populate('roomTypeId', 'name')
+      .lean();
+
+    const conflicts = overlappingRules.filter((r) => {
+      const rRt = r.roomTypeId
+        ? String((r.roomTypeId as { _id?: unknown })._id ?? r.roomTypeId)
+        : null;
+      return targets.some((t) => t === null || rRt === null || t === rRt);
+    });
+
+    if (!req.body.confirm) {
+      return res.json({
+        preview: true,
+        templateName: template.name,
+        rulesToCreate: targets.map((rtId) => ({
+          resortId: template.resortId.toString(),
+          roomTypeId: rtId,
+          title: template.name,
+          startDate: req.body.startDate,
+          endDate: req.body.endDate,
+          multiplier: template.multiplier,
+          fixedAdjustment: template.fixedAdjustment,
+        })),
+        conflicts: conflicts.map((c) => ({
+          id: c._id.toString(),
+          title: c.title,
+          startDate: new Date(c.startDate).toISOString().slice(0, 10),
+          endDate: new Date(c.endDate).toISOString().slice(0, 10),
+          multiplier: c.multiplier,
+        })),
+      });
+    }
+
+    const createdRules = await PricingRule.insertMany(
+      targets.map((rtId) => ({
+        resortId: template.resortId,
+        roomTypeId: rtId,
+        title: template.name,
+        startDate: start,
+        endDate: end,
+        multiplier: template.multiplier,
+        fixedAdjustment: template.fixedAdjustment,
+        active: true,
+      }))
+    );
+
+    await recordAudit({
+      req,
+      action: 'RATE_TEMPLATE_APPLIED',
+      entityType: 'RateTemplate',
+      entityId: template._id.toString(),
+      details: `Applied ${template.name} (${createdRules.length} rule(s))`,
+    });
+
+    res.status(201).json({ preview: false, createdRules });
   })
 );
 
