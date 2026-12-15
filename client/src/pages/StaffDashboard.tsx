@@ -24,6 +24,8 @@ import {
   Loader2,
 } from 'lucide-react';
 import { DashboardShell } from '../components/DashboardShell';
+import { useAuth } from '../context/AuthContext';
+import { staffGreeting } from '../lib/staffGreeting';
 import { KpiCard } from '../components/KpiCard';
 import { StatusBadge } from '../components/StatusBadge';
 import { apiRequest } from '../lib/api';
@@ -184,7 +186,14 @@ function RoomCard({ room, onStatusChange, onNotesChange }: RoomCardProps) {
 }
 
 export function StaffDashboard() {
+  const { user } = useAuth();
   const [data, setData] = useState<StaffOverview | null>(null);
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(new Date()), 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
+  const greeting = staffGreeting(user, data?.resorts, now);
   const [selectedResortId, setSelectedResortId] = useState<string>('');
   const [tab, setTab] = useState<'desk' | 'rooms' | 'tickets'>('desk');
   const [loading, setLoading] = useState(true);
@@ -376,8 +385,8 @@ export function StaffDashboard() {
   return (
     <DashboardShell
       badge="Dashboard 2 • Front-Desk & Operations"
-      title="Resort Operations Control"
-      subtitle="Coordinate guest check-ins, departures, housekeeping readiness, and concierge requests."
+      title={greeting.title}
+      subtitle={greeting.subtitle}
       actions={
         data?.resorts && (
           <select
