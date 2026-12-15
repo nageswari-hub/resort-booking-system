@@ -1,9 +1,10 @@
-import { Router } from 'express';
+import { Router, type Request } from 'express';
 import { z } from 'zod';
 import { Booking } from '../models/Booking.js';
 import { Room, HousekeepingStatus, CLEANING_ITEMS } from '../models/Room.js';
 import { ServiceRequest } from '../models/ServiceRequest.js';
 import { AuditLog } from '../models/AuditLog.js';
+import { HandoverNote, handoverCategories } from '../models/HandoverNote.js';
 import { Resort } from '../models/Resort.js';
 import { User } from '../models/User.js';
 import { asyncHandler, AppError } from '../middleware/errorHandler.js';
@@ -40,15 +41,51 @@ const updateTicketSchema = z.object({
   priority: ticketPriority.optional(),
 });
 
+function staffResortId(req: Request) {
+  const requested = req.query.resortId;
+  if (requested && (typeof requested !== 'string' || !/^[a-f0-9]{24}$/i.test(requested))) {
+    throw new AppError(400, 'Invalid resort.');
+  }
+  const { role, assignedResortId } = req.user!;
+  if (role !== 'admin' && (!assignedResortId || (requested && requested !== assignedResortId))) {
+    throw new AppError(403, 'Access is limited to your assigned resort.');
+  }
+  return getScopedResortId(req, requested as string | undefined);
+}
+
+router.get('/handover-notes', asyncHandler(async (req, res) => {
+  const resortId = staffResortId(req);
+  if (!resortId) throw new AppError(400, 'Select a resort to view handover notes.');
+  const notes = await HandoverNote.find({ resortId })
+    .select('authorName category note createdAt')
+    .sort({ createdAt: -1, _id: -1 }).lean();
+  res.json({ notes });
+}));
+
+router.post(
+  '/handover-notes',
+  validateBody(z.object({
+    category: z.enum(handoverCategories),
+    note: z.string().trim().min(1).max(1000),
+  }).strict()),
+  asyncHandler(async (req, res) => {
+    const resortId = staffResortId(req);
+    if (!resortId || !await Resort.exists({ _id: resortId, status: { $ne: 'archived' } })) {
+      throw new AppError(400, 'Select a current resort to add a handover note.');
+    }
+    const note = await HandoverNote.create({
+      resortId, authorId: req.user!.userId, authorName: req.user!.fullName,
+      category: req.body.category, note: req.body.note,
+    });
+    res.status(201).json({ note });
+  })
+);
+
 router.get(
   '/overview',
   asyncHandler(async (req, res) => {
-    const requestedResortId = req.query.resortId as string | undefined;
     const staffScope = req.user?.role !== 'admin';
-    if (staffScope && (!req.user?.assignedResortId || (requestedResortId && requestedResortId !== req.user.assignedResortId))) {
-      throw new AppError(403, 'An assigned resort is required to view its bookings.');
-    }
-    const resortId = getScopedResortId(req, requestedResortId);
+    const resortId = staffResortId(req);
 
     const resortFilter = resortId ? { resortId } : {};
 
