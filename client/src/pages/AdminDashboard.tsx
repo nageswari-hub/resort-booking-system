@@ -22,6 +22,7 @@ import { filterResortsByName } from '../lib/resortSearch.js';
 import { copyTextToClipboard } from '../lib/clipboard.js';
 import { getAdminOverviewStats, getAdminSection } from '../lib/adminOverview.js';
 import { sortAdminUsers } from '../lib/adminUserFilters.js';
+import { adminBookingStatuses, filterAdminBookings } from '../lib/adminBookingFilters.js';
 import { formatCurrencyExact, formatDateShort } from '../lib/format';
 import { AuditLogItem, Resort, UserRole } from '../types';
 
@@ -42,7 +43,7 @@ interface AdminOverviewResponse {
     checkIn: string;
     checkOut: string;
     pricingBreakdown: { totalAmount: number };
-    resortId?: { name: string };
+    resortId?: { _id: string; name: string };
     guestId?: { fullName: string; email: string };
     roomTypeId?: { name: string };
   }>;
@@ -69,6 +70,10 @@ export function AdminDashboard() {
   const [overviewError, setOverviewError] = useState('');
   const [resortSearch, setResortSearch] = useState('');
   const [userNameSort, setUserNameSort] = useState<'asc' | 'desc'>('asc');
+  const [bookingStatusFilter, setBookingStatusFilter] = useState('all');
+  const [bookingResortFilter, setBookingResortFilter] = useState('all');
+  const [bookingFromDate, setBookingFromDate] = useState('');
+  const [bookingToDate, setBookingToDate] = useState('');
 
   const [auditCopyFeedback, setAuditCopyFeedback] = useState<{
     eventId: string;
@@ -204,6 +209,14 @@ export function AdminDashboard() {
 
   const overviewStats = data ? getAdminOverviewStats(data) : null;
   const sortedUsers = data ? sortAdminUsers(data.users, userNameSort) : [];
+  const filteredBookings = data
+    ? filterAdminBookings(data.recentBookings, {
+        status: bookingStatusFilter,
+        resortId: bookingResortFilter,
+        fromDate: bookingFromDate,
+        toDate: bookingToDate,
+      })
+    : [];
   const sectionDetails: Record<string, { title: string; subtitle: string }> = {
     overview: { title: 'Platform overview', subtitle: 'A live snapshot of users, resort approvals, bookings, and platform activity.' },
     users: { title: 'User management', subtitle: 'Manage platform access, roles, and resort assignments.' },
@@ -545,7 +558,72 @@ export function AdminDashboard() {
             )}
 
             {tab === 'ledger' && (
-              <div className="mt-6 overflow-x-auto rounded-3xl border border-stone-200 bg-white shadow-xs">
+              <div className="mt-6 space-y-4">
+                <div className="grid gap-3 rounded-2xl border border-stone-200 bg-white p-4 sm:grid-cols-2 xl:grid-cols-[minmax(11rem,1fr)_minmax(11rem,1fr)_minmax(10rem,1fr)_minmax(10rem,1fr)_auto]">
+                  <label className="space-y-1 text-xs font-semibold text-stone-600">
+                    Booking status
+                    <select
+                      aria-label="Filter bookings by status"
+                      value={bookingStatusFilter}
+                      onChange={(event) => setBookingStatusFilter(event.target.value)}
+                      className="w-full rounded-xl border border-stone-300 bg-white px-3 py-2.5 text-sm font-normal text-stone-800"
+                    >
+                      <option value="all">All statuses</option>
+                      {adminBookingStatuses.map((status) => (
+                        <option key={status} value={status}>{status.replace('_', ' ')}</option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="space-y-1 text-xs font-semibold text-stone-600">
+                    Resort
+                    <select
+                      aria-label="Filter bookings by resort"
+                      value={bookingResortFilter}
+                      onChange={(event) => setBookingResortFilter(event.target.value)}
+                      className="w-full rounded-xl border border-stone-300 bg-white px-3 py-2.5 text-sm font-normal text-stone-800"
+                    >
+                      <option value="all">All resorts</option>
+                      {data.resorts.map((resort) => (
+                        <option key={resort._id} value={resort._id}>{resort.name}</option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="space-y-1 text-xs font-semibold text-stone-600">
+                    Check-in from
+                    <input
+                      type="date"
+                      aria-label="Filter bookings from check-in date"
+                      value={bookingFromDate}
+                      onChange={(event) => setBookingFromDate(event.target.value)}
+                      className="w-full rounded-xl border border-stone-300 bg-white px-3 py-2.5 text-sm font-normal text-stone-800"
+                    />
+                  </label>
+                  <label className="space-y-1 text-xs font-semibold text-stone-600">
+                    Check-in to
+                    <input
+                      type="date"
+                      aria-label="Filter bookings to check-in date"
+                      value={bookingToDate}
+                      onChange={(event) => setBookingToDate(event.target.value)}
+                      className="w-full rounded-xl border border-stone-300 bg-white px-3 py-2.5 text-sm font-normal text-stone-800"
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    disabled={bookingStatusFilter === 'all' && bookingResortFilter === 'all' && !bookingFromDate && !bookingToDate}
+                    onClick={() => {
+                      setBookingStatusFilter('all');
+                      setBookingResortFilter('all');
+                      setBookingFromDate('');
+                      setBookingToDate('');
+                    }}
+                    className="self-end rounded-xl border border-stone-300 px-4 py-2.5 text-sm font-semibold text-stone-700 hover:bg-stone-50 disabled:cursor-not-allowed disabled:opacity-50"
+                  >Clear filters</button>
+                </div>
+                <p className="text-sm text-stone-600" role="status">
+                  {filteredBookings.length} matching {filteredBookings.length === 1 ? 'booking' : 'bookings'}
+                </p>
+                <div className="overflow-x-auto rounded-3xl border border-stone-200 bg-white shadow-xs">
                 <table className="w-full text-left text-sm">
                   <thead className="border-b border-stone-200 bg-[#FAF8F5] text-xs uppercase tracking-wider text-stone-500">
                     <tr>
@@ -558,7 +636,13 @@ export function AdminDashboard() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-stone-100">
-                    {data.recentBookings.map((b) => (
+                    {filteredBookings.length === 0 ? (
+                      <tr>
+                        <td colSpan={6} className="px-5 py-12 text-center text-sm text-stone-500">
+                          No bookings match these filters.
+                        </td>
+                      </tr>
+                    ) : filteredBookings.map((b) => (
                       <tr key={b._id}>
                         <td className="px-5 py-3.5 font-mono text-xs font-bold text-[#9E7840]">
                           <span className="inline-flex items-center gap-1.5">
@@ -605,6 +689,7 @@ export function AdminDashboard() {
                     ))}
                   </tbody>
                 </table>
+                </div>
               </div>
             )}
 
