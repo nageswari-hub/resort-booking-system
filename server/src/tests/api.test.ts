@@ -1,9 +1,11 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import request from 'supertest';
 import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { createApp } from '../app.js';
 import { seedDatabase } from '../seed/seedData.js';
+import { Room } from '../models/Room.js';
+import { Resort } from '../models/Resort.js';
 
 let mongod: MongoMemoryServer;
 const app = createApp();
@@ -803,6 +805,324 @@ describe('Resort Booking Platform API', () => {
         .set('Authorization', `Bearer ${staffToken}`)
         .send({ assignedTo: guestId });
       expect(invalidAssign.status).toBe(400);
+    });
+  });
+
+  describe('Staff Dashboard Housekeeping Filters', () => {
+    it('filters rooms by housekeeping status', async () => {
+      const res = await request(app)
+        .get('/api/staff/overview')
+        .query({ roomStatus: 'available' })
+        .set('Authorization', `Bearer ${staffToken}`);
+      expect(res.status).toBe(200);
+      res.body.rooms.forEach((r: { housekeepingStatus: string }) => {
+        expect(r.housekeepingStatus).toBe('available');
+      });
+      expect(res.body.appliedFilters.roomStatus).toBe('available');
+    });
+
+    it('filters rooms by floor', async () => {
+      const res = await request(app)
+        .get('/api/staff/overview')
+        .query({ roomFloor: '1' })
+        .set('Authorization', `Bearer ${staffToken}`);
+      expect(res.status).toBe(200);
+      res.body.rooms.forEach((r: { floor: number }) => {
+        expect(r.floor).toBe(1);
+      });
+      expect(res.body.appliedFilters.roomFloor).toBe('1');
+    });
+
+    it('combines room status and floor filters', async () => {
+      const res = await request(app)
+        .get('/api/staff/overview')
+        .query({ roomStatus: 'available', roomFloor: '1' })
+        .set('Authorization', `Bearer ${staffToken}`);
+      expect(res.status).toBe(200);
+      res.body.rooms.forEach((r: { housekeepingStatus: string; floor: number }) => {
+        expect(r.housekeepingStatus).toBe('available');
+        expect(r.floor).toBe(1);
+      });
+      expect(res.body.appliedFilters.roomStatus).toBe('available');
+      expect(res.body.appliedFilters.roomFloor).toBe('1');
+    });
+
+    it('returns empty array when no rooms match filters', async () => {
+      const res = await request(app)
+        .get('/api/staff/overview')
+        .query({ roomStatus: 'maintenance', roomFloor: '99' })
+        .set('Authorization', `Bearer ${staffToken}`);
+      expect(res.status).toBe(200);
+      expect(res.body.rooms).toHaveLength(0);
+    });
+  });
+
+  describe('Staff Dashboard Room Status Transitions & Notes', () => {
+    beforeEach(async () => {
+      // Reset rooms to seed state before each test
+      await Room.deleteMany({});
+      const resorts = await Resort.find({}).select('_id').lean();
+      const maldives = resorts.find((r) => r._id.toString().includes('maldives') || r._id);
+      // We need to find the maldives resort by name since we can't easily match by slug after delete
+      const maldivesResort = await Resort.findOne({ slug: 'aurelia-coral-cove' });
+      const zermattResort = await Resort.findOne({ slug: 'alpenhaus-solitude-sanctuary' });
+      const amalfiResort = await Resort.findOne({ slug: 'vela-vista-cliffside' });
+      
+      const roomTypes = await mongoose.model('RoomType').find({}).lean();
+      const malVilla = roomTypes.find((rt) => rt.name === 'Lagoon Overwater Villa');
+      const malCabana = roomTypes.find((rt) => rt.name === 'Beachfront Horizon Cabana');
+      const malRes = roomTypes.find((rt) => rt.name === 'Two-Bedroom Ocean Residence');
+      const zerSuite = roomTypes.find((rt) => rt.name === 'Matterhorn Panorama Suite');
+      const zerVilla = roomTypes.find((rt) => rt.name === 'Timber & Stone Chalet Villa');
+      const amaSuite = roomTypes.find((rt) => rt.name === 'Tyrrhenian Terrace Suite');
+      const amaPent = roomTypes.find((rt) => rt.name === 'Cliffside Belvedere Penthouse');
+      
+      await Room.insertMany([
+        { resortId: maldivesResort._id, roomTypeId: malVilla._id, roomNumber: '101', floor: 1, housekeepingStatus: 'occupied' },
+        { resortId: maldivesResort._id, roomTypeId: malVilla._id, roomNumber: '102', floor: 1, housekeepingStatus: 'available' },
+        { resortId: maldivesResort._id, roomTypeId: malVilla._id, roomNumber: '103', floor: 1, housekeepingStatus: 'cleaning' },
+        { resortId: maldivesResort._id, roomTypeId: malCabana._id, roomNumber: '201', floor: 1, housekeepingStatus: 'available' },
+        { resortId: maldivesResort._id, roomTypeId: malCabana._id, roomNumber: '202', floor: 1, housekeepingStatus: 'dirty' },
+        { resortId: maldivesResort._id, roomTypeId: malRes._id, roomNumber: '301', floor: 2, housekeepingStatus: 'available' },
+        { resortId: zermattResort._id, roomTypeId: zerSuite._id, roomNumber: '401', floor: 4, housekeepingStatus: 'occupied' },
+        { resortId: zermattResort._id, roomTypeId: zerSuite._id, roomNumber: '402', floor: 4, housekeepingStatus: 'available' },
+        { resortId: zermattResort._id, roomTypeId: zerVilla._id, roomNumber: '501', floor: 5, housekeepingStatus: 'available' },
+        { resortId: amalfiResort._id, roomTypeId: amaSuite._id, roomNumber: '601', floor: 2, housekeepingStatus: 'available' },
+        { resortId: amalfiResort._id, roomTypeId: amaSuite._id, roomNumber: '602', floor: 2, housekeepingStatus: 'available' },
+        { resortId: amalfiResort._id, roomTypeId: amaPent._id, roomNumber: '701', floor: 3, housekeepingStatus: 'available' },
+      ]);
+    });
+
+    it('updates room housekeeping status with valid transition', async () => {
+      const overview = await request(app)
+        .get('/api/staff/overview')
+        .set('Authorization', `Bearer ${staffToken}`);
+      expect(overview.status).toBe(200);
+
+      const dirtyRoom = overview.body.rooms.find((r: { housekeepingStatus: string }) => r.housekeepingStatus === 'dirty');
+      expect(dirtyRoom).toBeDefined();
+
+      const updateRes = await request(app)
+        .patch(`/api/staff/rooms/${dirtyRoom._id}/status`)
+        .set('Authorization', `Bearer ${staffToken}`)
+        .send({ housekeepingStatus: 'cleaning' });
+      expect(updateRes.status).toBe(200);
+      expect(updateRes.body.room.housekeepingStatus).toBe('cleaning');
+    });
+
+    it('updates room notes', async () => {
+      const overview = await request(app)
+        .get('/api/staff/overview')
+        .set('Authorization', `Bearer ${staffToken}`);
+      expect(overview.status).toBe(200);
+
+      const room = overview.body.rooms[0];
+      expect(room).toBeDefined();
+
+      const notes = 'Fresh linens needed, guest requested extra pillows';
+      const updateRes = await request(app)
+        .patch(`/api/staff/rooms/${room._id}/status`)
+        .set('Authorization', `Bearer ${staffToken}`)
+        .send({ notes });
+      expect(updateRes.status).toBe(200);
+      expect(updateRes.body.room.notes).toBe(notes);
+    });
+
+    it('updates room status and notes together', async () => {
+      const overview = await request(app)
+        .get('/api/staff/overview')
+        .set('Authorization', `Bearer ${staffToken}`);
+      expect(overview.status).toBe(200);
+
+      const dirtyRoom = overview.body.rooms.find((r: { housekeepingStatus: string }) => r.housekeepingStatus === 'dirty');
+      expect(dirtyRoom).toBeDefined();
+
+      const updateRes = await request(app)
+        .patch(`/api/staff/rooms/${dirtyRoom._id}/status`)
+        .set('Authorization', `Bearer ${staffToken}`)
+        .send({ housekeepingStatus: 'cleaning', notes: 'Starting deep clean' });
+      expect(updateRes.status).toBe(200);
+      expect(updateRes.body.room.housekeepingStatus).toBe('cleaning');
+      expect(updateRes.body.room.notes).toBe('Starting deep clean');
+    });
+
+    it('prevents occupied -> available transition', async () => {
+      const overview = await request(app)
+        .get('/api/staff/overview')
+        .set('Authorization', `Bearer ${staffToken}`);
+      expect(overview.status).toBe(200);
+
+      const occupiedRoom = overview.body.rooms.find((r: { housekeepingStatus: string }) => r.housekeepingStatus === 'occupied');
+      expect(occupiedRoom).toBeDefined();
+
+      const updateRes = await request(app)
+        .patch(`/api/staff/rooms/${occupiedRoom._id}/status`)
+        .set('Authorization', `Bearer ${staffToken}`)
+        .send({ housekeepingStatus: 'available' });
+      expect(updateRes.status).toBe(400);
+      expect(updateRes.body.error).toContain('Occupied rooms cannot be marked available directly');
+    });
+
+    it('prevents invalid status transitions', async () => {
+      const overview = await request(app)
+        .get('/api/staff/overview')
+        .set('Authorization', `Bearer ${staffToken}`);
+      expect(overview.status).toBe(200);
+
+      const cleaningRoom = overview.body.rooms.find((r: { housekeepingStatus: string }) => r.housekeepingStatus === 'cleaning');
+      expect(cleaningRoom).toBeDefined();
+
+      // cleaning -> occupied is not a valid transition
+      const updateRes = await request(app)
+        .patch(`/api/staff/rooms/${cleaningRoom._id}/status`)
+        .set('Authorization', `Bearer ${staffToken}`)
+        .send({ housekeepingStatus: 'occupied' });
+      expect(updateRes.status).toBe(400);
+      expect(updateRes.body.error).toContain('Invalid room status transition');
+    });
+
+    it('allows valid transitions: dirty -> cleaning -> available', async () => {
+      // Get fresh overview to ensure room state is reset
+      const overview = await request(app)
+        .get('/api/staff/overview')
+        .set('Authorization', `Bearer ${staffToken}`);
+      expect(overview.status).toBe(200);
+
+      // Find a dirty room (seed data has room 202 as dirty)
+      let dirtyRoom = overview.body.rooms.find((r: { housekeepingStatus: string; roomNumber: string }) => r.housekeepingStatus === 'dirty' && r.roomNumber === '202');
+      if (!dirtyRoom) {
+        dirtyRoom = overview.body.rooms.find((r: { housekeepingStatus: string }) => r.housekeepingStatus === 'dirty');
+      }
+      expect(dirtyRoom).toBeDefined();
+
+      // dirty -> cleaning
+      const cleaningRes = await request(app)
+        .patch(`/api/staff/rooms/${dirtyRoom._id}/status`)
+        .set('Authorization', `Bearer ${staffToken}`)
+        .send({ housekeepingStatus: 'cleaning' });
+      expect(cleaningRes.status).toBe(200);
+      expect(cleaningRes.body.room.housekeepingStatus).toBe('cleaning');
+
+      // cleaning -> available
+      const availableRes = await request(app)
+        .patch(`/api/staff/rooms/${dirtyRoom._id}/status`)
+        .set('Authorization', `Bearer ${staffToken}`)
+        .send({ housekeepingStatus: 'available' });
+      expect(availableRes.status).toBe(200);
+      expect(availableRes.body.room.housekeepingStatus).toBe('available');
+
+      // Reset room back to dirty for subsequent tests
+      await request(app)
+        .patch(`/api/staff/rooms/${dirtyRoom._id}/status`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ housekeepingStatus: 'dirty' });
+    });
+
+    it('allows valid transitions: available -> maintenance -> available', async () => {
+      const overview = await request(app)
+        .get('/api/staff/overview')
+        .set('Authorization', `Bearer ${staffToken}`);
+      expect(overview.status).toBe(200);
+
+      const availableRoom = overview.body.rooms.find((r: { housekeepingStatus: string }) => r.housekeepingStatus === 'available');
+      expect(availableRoom).toBeDefined();
+
+      // available -> maintenance
+      const maintRes = await request(app)
+        .patch(`/api/staff/rooms/${availableRoom._id}/status`)
+        .set('Authorization', `Bearer ${staffToken}`)
+        .send({ housekeepingStatus: 'maintenance' });
+      expect(maintRes.status).toBe(200);
+      expect(maintRes.body.room.housekeepingStatus).toBe('maintenance');
+
+      // maintenance -> available
+      const availableRes = await request(app)
+        .patch(`/api/staff/rooms/${availableRoom._id}/status`)
+        .set('Authorization', `Bearer ${staffToken}`)
+        .send({ housekeepingStatus: 'available' });
+      expect(availableRes.status).toBe(200);
+      expect(availableRes.body.room.housekeepingStatus).toBe('available');
+    });
+
+    it('enforces resort scope for staff users on room updates', async () => {
+      // Get a room from a different resort (zermatt)
+      const resortsRes = await request(app).get('/api/resorts');
+      const zermatt = resortsRes.body.resorts.find((r: { slug: string }) => r.slug === 'alpenhaus-solitude-sanctuary');
+      expect(zermatt).toBeDefined();
+
+      const overview = await request(app)
+        .get('/api/staff/overview')
+        .query({ resortId: zermatt._id })
+        .set('Authorization', `Bearer ${adminToken}`); // Admin can see all resorts
+      expect(overview.status).toBe(200);
+
+      const zermattRoom = overview.body.rooms[0];
+      expect(zermattRoom).toBeDefined();
+
+      // Staff user (assigned to maldives) cannot update zermatt room
+      const updateRes = await request(app)
+        .patch(`/api/staff/rooms/${zermattRoom._id}/status`)
+        .set('Authorization', `Bearer ${staffToken}`)
+        .send({ housekeepingStatus: 'cleaning' });
+      expect(updateRes.status).toBe(403);
+      expect(updateRes.body.error).toContain('Cannot modify rooms outside your assigned resort');
+    });
+
+    it('allows admin to update rooms across resorts', async () => {
+      const resortsRes = await request(app).get('/api/resorts');
+      const zermatt = resortsRes.body.resorts.find((r: { slug: string }) => r.slug === 'alpenhaus-solitude-sanctuary');
+      expect(zermatt).toBeDefined();
+
+      const overview = await request(app)
+        .get('/api/staff/overview')
+        .query({ resortId: zermatt._id })
+        .set('Authorization', `Bearer ${adminToken}`);
+      expect(overview.status).toBe(200);
+
+      // Use an available room (room 402 or 501) which can transition to cleaning via maintenance
+      // or use available -> maintenance transition
+      const availableRoom = overview.body.rooms.find((r: { housekeepingStatus: string }) => r.housekeepingStatus === 'available');
+      expect(availableRoom).toBeDefined();
+
+      // Admin can update any room - available -> maintenance is valid
+      const updateRes = await request(app)
+        .patch(`/api/staff/rooms/${availableRoom._id}/status`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ housekeepingStatus: 'maintenance' });
+      expect(updateRes.status).toBe(200);
+      expect(updateRes.body.room.housekeepingStatus).toBe('maintenance');
+    });
+
+    it('audit logs room status updates with notes', async () => {
+      const overview = await request(app)
+        .get('/api/staff/overview')
+        .set('Authorization', `Bearer ${staffToken}`);
+      expect(overview.status).toBe(200);
+
+      // Find the specific dirty room from seed data (room 202)
+      let dirtyRoom = overview.body.rooms.find((r: { housekeepingStatus: string; roomNumber: string }) => r.housekeepingStatus === 'dirty' && r.roomNumber === '202');
+      if (!dirtyRoom) {
+        dirtyRoom = overview.body.rooms.find((r: { housekeepingStatus: string }) => r.housekeepingStatus === 'dirty');
+      }
+      expect(dirtyRoom).toBeDefined();
+
+      await request(app)
+        .patch(`/api/staff/rooms/${dirtyRoom._id}/status`)
+        .set('Authorization', `Bearer ${staffToken}`)
+        .send({ housekeepingStatus: 'cleaning', notes: 'Test notes for audit' });
+
+      const auditRes = await request(app)
+        .get('/api/admin/overview')
+        .set('Authorization', `Bearer ${adminToken}`);
+      expect(auditRes.status).toBe(200);
+
+      const log = auditRes.body.auditLogs.find(
+        (l: { action: string; entityId: string }) =>
+          l.action === 'ROOM_STATUS_UPDATED' && l.entityId === dirtyRoom._id
+      );
+      expect(log).toBeDefined();
+      expect(log.details).toContain('cleaning');
+      expect(log.details).toContain('Test notes for audit');
     });
   });
 });

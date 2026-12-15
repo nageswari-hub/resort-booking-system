@@ -16,6 +16,10 @@ import {
   ArrowLeft,
   UserPlus,
   Flag,
+  Edit2,
+  Save,
+  Layers,
+  Building2,
 } from 'lucide-react';
 import { DashboardShell } from '../components/DashboardShell';
 import { KpiCard } from '../components/KpiCard';
@@ -44,6 +48,8 @@ interface StaffOverview {
     ticketAssignee: string;
     ticketPriority: string;
     ticketStatus: string;
+    roomStatus: string;
+    roomFloor: string;
   };
 }
 
@@ -54,6 +60,125 @@ interface FilterState {
   ticketAssignee: string;
   ticketPriority: string;
   ticketStatus: string;
+  roomStatus: string;
+  roomFloor: string;
+}
+
+interface RoomCardProps {
+  room: RoomUnit;
+  onStatusChange: (roomId: string, status: RoomUnit['housekeepingStatus']) => void;
+  onNotesChange: (roomId: string, notes: string) => void;
+}
+
+function RoomCard({ room, onStatusChange, onNotesChange }: RoomCardProps) {
+  const [editingNotes, setEditingNotes] = useState(false);
+  const [notesInput, setNotesInput] = useState(room.notes || '');
+
+  const handleSaveNotes = () => {
+    onNotesChange(room._id, notesInput);
+    setEditingNotes(false);
+  };
+
+  const handleCancelNotes = () => {
+    setNotesInput(room.notes || '');
+    setEditingNotes(false);
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      handleSaveNotes();
+    } else if (e.key === 'Escape') {
+      handleCancelNotes();
+    }
+  };
+
+  return (
+    <div className="rounded-2xl border border-stone-200 bg-white p-5 shadow-xs">
+      <div className="flex items-start justify-between">
+        <div>
+          <span className="text-xs font-semibold uppercase tracking-wider text-stone-400">
+            Floor {room.floor}
+          </span>
+          <h3 className="text-lg font-bold text-[#0F2926]">Room {room.roomNumber}</h3>
+          <p className="text-xs text-stone-600">{room.roomTypeId?.name}</p>
+        </div>
+        <StatusBadge status={room.housekeepingStatus} />
+      </div>
+
+      {/* Notes Section */}
+      <div className="mt-4 border-t border-stone-100 pt-3">
+        {editingNotes ? (
+          <div className="flex flex-col gap-2">
+            <textarea
+              value={notesInput}
+              onChange={(e) => setNotesInput(e.target.value)}
+              onKeyDown={handleKeyDown}
+              onBlur={handleSaveNotes}
+              autoFocus
+              maxLength={300}
+              rows={2}
+              className="w-full px-3 py-2 text-sm border border-stone-300 rounded-lg bg-white text-[#0F2926] placeholder-stone-400 focus:outline-none focus:ring-2 focus:ring-[#9E7840] focus:border-transparent resize-none"
+              placeholder="Add housekeeping notes..."
+            />
+            <div className="flex items-center gap-2">
+              <button
+                onClick={handleSaveNotes}
+                className="inline-flex items-center gap-1.5 rounded-full bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800 cursor-pointer"
+              >
+                <Save className="h-3.5 w-3.5" />
+                Save
+              </button>
+              <button
+                onClick={handleCancelNotes}
+                className="inline-flex items-center gap-1.5 rounded-full border border-stone-300 bg-white px-3 py-1.5 text-xs font-semibold text-stone-700 hover:bg-stone-100 transition-colors cursor-pointer"
+              >
+                <X className="h-3.5 w-3.5" />
+                Cancel
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="flex items-center justify-between">
+            <div className="flex-1 min-w-0">
+              {room.notes ? (
+                <p className="text-sm text-stone-700 line-clamp-2">{room.notes}</p>
+              ) : (
+                <p className="text-sm text-stone-400 italic">No notes</p>
+              )}
+            </div>
+            <button
+              onClick={() => {
+                setNotesInput(room.notes || '');
+                setEditingNotes(true);
+              }}
+              className="ml-3 inline-flex items-center justify-center rounded-full p-1.5 text-stone-400 hover:text-[#0F2926] hover:bg-stone-100 transition-colors cursor-pointer"
+              aria-label="Edit notes"
+            >
+              <Edit2 className="h-4 w-4" />
+            </button>
+          </div>
+        )}
+      </div>
+
+      <div className="mt-4 flex flex-wrap gap-1.5 border-t border-stone-100 pt-3">
+        {(['available', 'cleaning', 'dirty', 'maintenance'] as const).map((status) => (
+          <button
+            key={status}
+            onClick={() => onStatusChange(room._id, status)}
+            disabled={room.housekeepingStatus === status}
+            className={`rounded-full px-2.5 py-1 text-[11px] font-semibold capitalize transition-colors cursor-pointer ${
+              room.housekeepingStatus === status
+                ? 'bg-[#0F2926] text-white'
+                : 'bg-[#FAF8F5] text-stone-600 hover:bg-stone-200 disabled:opacity-50 disabled:cursor-not-allowed'
+            }`}
+          >
+            {status}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
 }
 
 export function StaffDashboard() {
@@ -68,6 +193,8 @@ export function StaffDashboard() {
     ticketAssignee: '',
     ticketPriority: '',
     ticketStatus: '',
+    roomStatus: '',
+    roomFloor: '',
   });
 
   const buildQueryString = (resortId = selectedResortId) => {
@@ -79,6 +206,8 @@ export function StaffDashboard() {
     if (filters.ticketAssignee) params.set('ticketAssignee', filters.ticketAssignee);
     if (filters.ticketPriority) params.set('ticketPriority', filters.ticketPriority);
     if (filters.ticketStatus) params.set('ticketStatus', filters.ticketStatus);
+    if (filters.roomStatus) params.set('roomStatus', filters.roomStatus);
+    if (filters.roomFloor) params.set('roomFloor', filters.roomFloor);
     return params.toString() ? `?${params.toString()}` : '';
   };
 
@@ -93,14 +222,17 @@ export function StaffDashboard() {
       }
       // Sync filters with server response
       if (res.appliedFilters) {
-        setFilters({
-          search: res.appliedFilters.search || '',
-          status: res.appliedFilters.status || '',
-          view: res.appliedFilters.view || '',
-          ticketAssignee: res.appliedFilters.ticketAssignee || '',
-          ticketPriority: res.appliedFilters.ticketPriority || '',
-          ticketStatus: res.appliedFilters.ticketStatus || '',
-        });
+        setFilters((prev) => ({
+          ...prev,
+          search: res.appliedFilters!.search || '',
+          status: res.appliedFilters!.status || '',
+          view: res.appliedFilters!.view || '',
+          ticketAssignee: res.appliedFilters!.ticketAssignee || '',
+          ticketPriority: res.appliedFilters!.ticketPriority || '',
+          ticketStatus: res.appliedFilters!.ticketStatus || '',
+          roomStatus: res.appliedFilters!.roomStatus || '',
+          roomFloor: res.appliedFilters!.roomFloor || '',
+        }));
       }
     } finally {
       setLoading(false);
@@ -113,12 +245,18 @@ export function StaffDashboard() {
   };
 
   const clearFilters = () => {
-    setFilters({ search: '', status: '', view: '', ticketAssignee: '', ticketPriority: '', ticketStatus: '' });
+    setFilters({ search: '', status: '', view: '', ticketAssignee: '', ticketPriority: '', ticketStatus: '', roomStatus: '', roomFloor: '' });
+    loadOverview();
+  };
+
+  const clearRoomFilters = () => {
+    setFilters((prev) => ({ ...prev, roomStatus: '', roomFloor: '' }));
     loadOverview();
   };
 
   const hasActiveFilters = filters.search || filters.status || filters.view;
   const hasActiveTicketFilters = filters.ticketAssignee || filters.ticketPriority || filters.ticketStatus;
+  const hasActiveRoomFilters = filters.roomStatus || filters.roomFloor;
 
   useEffect(() => {
     loadOverview();
@@ -141,6 +279,14 @@ export function StaffDashboard() {
     await apiRequest(`/staff/rooms/${roomId}/status`, {
       method: 'PATCH',
       body: JSON.stringify({ housekeepingStatus }),
+    });
+    await loadOverview();
+  };
+
+  const handleRoomNotes = async (roomId: string, notes: string) => {
+    await apiRequest(`/staff/rooms/${roomId}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify({ notes }),
     });
     await loadOverview();
   };
@@ -413,6 +559,68 @@ export function StaffDashboard() {
         </div>
       )}
 
+      {/* Room Filters - only show on rooms tab */}
+      {tab === 'rooms' && data && (
+        <div className="mt-4 flex flex-col sm:flex-row gap-3 items-start sm:items-center">
+          {/* Room Status Filter */}
+          <div className="relative w-full sm:w-48">
+            <Layers className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-stone-400" />
+            <select
+              value={filters.roomStatus}
+              onChange={(e) => handleFilterChange('roomStatus', e.target.value)}
+              className="w-full appearance-none pl-9 pr-8 py-2 text-sm border border-stone-300 rounded-full bg-white text-[#0F2926] focus:outline-none focus:ring-2 focus:ring-[#9E7840] focus:border-transparent cursor-pointer"
+            >
+              <option value="">All Statuses</option>
+              <option value="available">Available</option>
+              <option value="occupied">Occupied</option>
+              <option value="dirty">Dirty</option>
+              <option value="cleaning">Cleaning</option>
+              <option value="maintenance">Maintenance</option>
+            </select>
+            <span className="absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none text-stone-400">
+              <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+              </svg>
+            </span>
+          </div>
+
+          {/* Floor Filter */}
+          <div className="relative w-full sm:w-40">
+            <Building2 className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-stone-400" />
+            <select
+              value={filters.roomFloor}
+              onChange={(e) => handleFilterChange('roomFloor', e.target.value)}
+              className="w-full appearance-none pl-9 pr-8 py-2 text-sm border border-stone-300 rounded-full bg-white text-[#0F2926] focus:outline-none focus:ring-2 focus:ring-[#9E7840] focus:border-transparent cursor-pointer"
+            >
+              <option value="">All Floors</option>
+              {Array.from(new Set(data.rooms.map((r) => r.floor)))
+                .sort((a, b) => a - b)
+                .map((floor) => (
+                  <option key={floor} value={String(floor)}>
+                    Floor {floor}
+                  </option>
+                ))}
+            </select>
+            <span className="absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none text-stone-400">
+              <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+              </svg>
+            </span>
+          </div>
+
+          {/* Clear Filters */}
+          {hasActiveRoomFilters && (
+            <button
+              onClick={clearRoomFilters}
+              className="inline-flex items-center gap-1.5 rounded-full border border-stone-300 bg-white px-3 py-1.5 text-xs font-semibold text-stone-700 hover:bg-stone-100 transition-colors cursor-pointer"
+            >
+              <X className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Clear</span>
+            </button>
+          )}
+        </div>
+      )}
+
       {loading && !data ? (
         <div className="mt-6 h-64 animate-pulse rounded-3xl bg-stone-200/70" />
       ) : tab === 'desk' ? (
@@ -505,38 +713,12 @@ export function StaffDashboard() {
       ) : tab === 'rooms' ? (
         <div className="mt-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {rooms.map((room) => (
-            <div
+            <RoomCard
               key={room._id}
-              className="rounded-2xl border border-stone-200 bg-white p-5 shadow-xs"
-            >
-              <div className="flex items-start justify-between">
-                <div>
-                  <span className="text-xs font-semibold uppercase tracking-wider text-stone-400">
-                    Floor {room.floor}
-                  </span>
-                  <h3 className="text-lg font-bold text-[#0F2926]">Room {room.roomNumber}</h3>
-                  <p className="text-xs text-stone-600">{room.roomTypeId?.name}</p>
-                </div>
-                <StatusBadge status={room.housekeepingStatus} />
-              </div>
-
-              <div className="mt-4 flex flex-wrap gap-1.5 border-t border-stone-100 pt-3">
-                {(['available', 'cleaning', 'dirty', 'maintenance'] as const).map((status) => (
-                  <button
-                    key={status}
-                    onClick={() => handleRoomStatus(room._id, status)}
-                    disabled={room.housekeepingStatus === status}
-                    className={`rounded-full px-2.5 py-1 text-[11px] font-semibold capitalize transition-colors cursor-pointer ${
-                      room.housekeepingStatus === status
-                        ? 'bg-[#0F2926] text-white'
-                        : 'bg-[#FAF8F5] text-stone-600 hover:bg-stone-200'
-                    }`}
-                  >
-                    {status}
-                  </button>
-                ))}
-              </div>
-            </div>
+              room={room}
+              onStatusChange={handleRoomStatus}
+              onNotesChange={handleRoomNotes}
+            />
           ))}
         </div>
       ) : (
