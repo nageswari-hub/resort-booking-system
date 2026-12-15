@@ -56,10 +56,15 @@ const updateRoomTypeSchema = z.object({
 });
 
 const createRoomSchema = z.object({
-  resortId: z.string().min(1),
+  resortId: z.string().min(1).optional(),
   roomTypeId: z.string().min(1),
-  roomNumber: z.string().min(1).max(20),
+  roomNumber: z.string().trim().min(1).max(20),
   floor: z.number().int().min(1).max(50).optional(),
+  housekeepingStatus: z
+    .enum(['available', 'occupied', 'dirty', 'cleaning', 'maintenance'])
+    .optional(),
+  isActive: z.boolean().optional(),
+  notes: z.string().trim().max(300).optional(),
 });
 
 const createPricingRuleSchema = z.object({
@@ -339,7 +344,61 @@ router.post(
   '/rooms',
   validateBody(createRoomSchema),
   asyncHandler(async (req, res) => {
-    const room = await Room.create(req.body);
+    const isAdmin = req.user?.role === 'admin';
+    const assignedResortId = req.user?.assignedResortId;
+
+    if (!isAdmin) {
+      if (!assignedResortId) {
+        throw new AppError(403, 'No resort assigned to this manager account');
+      }
+      if (req.body.resortId && req.body.resortId !== assignedResortId) {
+        throw new AppError(403, 'You can only add rooms to your assigned resort');
+      }
+    }
+
+    const targetResortId = isAdmin ? req.body.resortId : assignedResortId;
+    if (!targetResortId) {
+      throw new AppError(400, 'resortId is required');
+    }
+
+    const roomType = await RoomType.findOne({
+      _id: req.body.roomTypeId,
+      resortId: targetResortId,
+    })
+      .select('_id')
+      .lean();
+    if (!roomType) {
+      throw new AppError(400, 'Selected room category does not belong to this resort');
+    }
+
+    const escapedNum = req.body.roomNumber.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const duplicate = await Room.findOne({
+      resortId: targetResortId,
+      roomNumber: { $regex: new RegExp(`^${escapedNum}$`, 'i') },
+    })
+      .select('_id')
+      .lean();
+    if (duplicate) {
+      throw new AppError(409, `Room number "${req.body.roomNumber}" already exists in this resort`);
+    }
+
+    const room = await Room.create({
+      resortId: targetResortId,
+      roomTypeId: req.body.roomTypeId,
+      roomNumber: req.body.roomNumber,
+      floor: req.body.floor ?? 1,
+      housekeepingStatus: req.body.housekeepingStatus ?? 'available',
+      isActive: req.body.isActive ?? true,
+      notes: req.body.notes ?? '',
+    });
+
+    await recordAudit({
+      req,
+      action: 'ROOM_CREATED',
+      entityType: 'Room',
+      entityId: room._id.toString(),
+      details: `Room ${room.roomNumber} (Floor ${room.floor})`,
+    });
     await recordAudit({
       req,
       action: 'ROOM_UNIT_ADDED',
