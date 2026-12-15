@@ -6,6 +6,7 @@ import { createApp } from '../app.js';
 import { seedDatabase } from '../seed/seedData.js';
 import { Room } from '../models/Room.js';
 import { Resort } from '../models/Resort.js';
+import { RoomType } from '../models/RoomType.js';
 import { Booking } from '../models/Booking.js';
 import { ServiceRequest } from '../models/ServiceRequest.js';
 import { AuditLog } from '../models/AuditLog.js';
@@ -1641,12 +1642,14 @@ describe('Resort Booking Platform API', () => {
         basePrice: 450,
         maxGuests: 4,
         amenities: ['Ocean View', 'Plunge Pool'],
+        accessibilityFeatures: ['step_free_access'],
         imageUrl: 'https://images.unsplash.com/photo-1582719478250-c89cae4dc85b?auto=format&fit=crop&w=1200&q=80',
         active: true,
       });
     expect(createRes.status).toBe(201);
     expect(createRes.body.roomType.name).toBe('Lagoon Horizon Suite');
     expect(createRes.body.roomType.active).toBe(true);
+    expect(createRes.body.roomType.accessibilityFeatures).toEqual(['step_free_access']);
 
     // Duplicate category name (case-insensitive)
     const dupRes = await request(app)
@@ -1661,6 +1664,62 @@ describe('Resort Booking Platform API', () => {
         maxGuests: 4,
       });
     expect(dupRes.status).toBe(409);
+  });
+
+  it('filters resorts and room categories by manager-maintained accessibility features', async () => {
+    const analyticsRes = await request(app)
+      .get('/api/manager/analytics')
+      .set('Authorization', `Bearer ${managerToken}`);
+    expect(analyticsRes.status).toBe(200);
+    const assignedResortId = analyticsRes.body.activeResortId;
+    const roomType = await RoomType.findOne({ resortId: assignedResortId }).lean();
+    if (!roomType) throw new Error('Expected a room category for accessibility filter tests.');
+
+    const originalFeatures = roomType.accessibilityFeatures ?? [];
+    try {
+      const updateRes = await request(app)
+        .patch(`/api/manager/room-types/${roomType._id}`)
+        .set('Authorization', `Bearer ${managerToken}`)
+        .send({ accessibilityFeatures: ['step_free_access', 'roll_in_shower'] });
+      expect(updateRes.status).toBe(200);
+      expect(updateRes.body.roomType.accessibilityFeatures).toEqual([
+        'step_free_access',
+        'roll_in_shower',
+      ]);
+
+      const invalidUpdate = await request(app)
+        .patch(`/api/manager/room-types/${roomType._id}`)
+        .set('Authorization', `Bearer ${managerToken}`)
+        .send({ accessibilityFeatures: ['unknown_feature'] });
+      expect(invalidUpdate.status).toBe(400);
+
+      const resortsRes = await request(app)
+        .get('/api/resorts')
+        .query({ accessibility: ['step_free_access', 'roll_in_shower'] });
+      expect(resortsRes.status).toBe(200);
+      expect(resortsRes.body.resorts.map((resort: { _id: string }) => resort._id)).toEqual([
+        assignedResortId,
+      ]);
+
+      const resort = await Resort.findById(assignedResortId).select('slug').lean();
+      if (!resort) throw new Error('Expected the assigned resort for accessibility filter tests.');
+      const detailRes = await request(app)
+        .get(`/api/resorts/${resort.slug}`)
+        .query({ accessibility: ['step_free_access', 'roll_in_shower'] });
+      expect(detailRes.status).toBe(200);
+      expect(detailRes.body.roomTypes.map((category: { _id: string }) => category._id)).toEqual([
+        roomType._id.toString(),
+      ]);
+
+      const invalidFilter = await request(app)
+        .get('/api/resorts')
+        .query({ accessibility: 'unknown_feature' });
+      expect(invalidFilter.status).toBe(400);
+    } finally {
+      await RoomType.findByIdAndUpdate(roomType._id, {
+        accessibilityFeatures: originalFeatures,
+      });
+    }
   });
 
   describe('Staff Dashboard Booking Filters', () => {

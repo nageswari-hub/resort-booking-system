@@ -53,6 +53,7 @@ export interface RoomType {
   sizeSqFt: number;
   bedConfig: string;
   amenities: string[];
+  accessibilityFeatures?: string[];
   images: string[];
   active?: boolean;
   availableCount?: number | null;
