@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import mongoose from 'mongoose';
 import fs from 'fs/promises';
 import path from 'path';
 import crypto from 'crypto';
@@ -690,6 +691,113 @@ router.patch(
     rule.active = !rule.active;
     await rule.save();
     res.json({ pricingRule: rule });
+  })
+);
+
+router.get(
+  '/booking-pickup-pace',
+  asyncHandler(async (req, res) => {
+    const requestedResortId = req.query.resortId as string | undefined;
+    if (
+      req.user?.role !== 'admin' &&
+      requestedResortId &&
+      req.user?.assignedResortId &&
+      requestedResortId !== req.user.assignedResortId
+    ) {
+      throw new AppError(403, 'You can only view booking pickup pace for your assigned resort');
+    }
+    const resortId = getScopedResortId(req, requestedResortId);
+
+    const todayStr = new Date().toISOString().slice(0, 10);
+    const defaultStart = new Date();
+    defaultStart.setUTCDate(defaultStart.getUTCDate() - 29);
+    const startStr = (req.query.startDate as string | undefined) || defaultStart.toISOString().slice(0, 10);
+    const endStr = (req.query.endDate as string | undefined) || todayStr;
+
+    const windowStart = new Date(`${startStr}T00:00:00.000Z`);
+    const windowEndInclusive = new Date(`${endStr}T00:00:00.000Z`);
+    if (Number.isNaN(windowStart.getTime()) || Number.isNaN(windowEndInclusive.getTime())) {
+      throw new AppError(400, 'Invalid date format. Use YYYY-MM-DD.');
+    }
+    if (windowStart > windowEndInclusive) {
+      throw new AppError(400, 'startDate must be before or equal to endDate.');
+    }
+
+    const diffDays = Math.round((windowEndInclusive.getTime() - windowStart.getTime()) / 86400000) + 1;
+    if (diffDays > 366) {
+      throw new AppError(400, 'Date range cannot exceed 366 days.');
+    }
+
+    const windowEndExclusive = new Date(windowEndInclusive);
+    windowEndExclusive.setUTCDate(windowEndExclusive.getUTCDate() + 1);
+
+    const prevStart = new Date(windowStart);
+    prevStart.setUTCDate(prevStart.getUTCDate() - diffDays);
+
+    const matchBase: Record<string, unknown> = {
+      status: { $ne: 'cancelled' },
+    };
+    if (resortId && mongoose.Types.ObjectId.isValid(resortId)) {
+      matchBase.resortId = new mongoose.Types.ObjectId(resortId);
+    }
+
+    const [currentAgg, previousAgg] = await Promise.all([
+      Booking.aggregate([
+        {
+          $match: {
+            ...matchBase,
+            createdAt: { $gte: windowStart, $lt: windowEndExclusive },
+          },
+        },
+        {
+          $group: {
+            _id: { $dateToString: { format: '%Y-%m-%d', date: '$createdAt', timezone: 'UTC' } },
+            reservations: { $sum: 1 },
+          },
+        },
+        { $sort: { _id: 1 } },
+      ]),
+      Booking.aggregate([
+        {
+          $match: {
+            ...matchBase,
+            createdAt: { $gte: prevStart, $lt: windowStart },
+          },
+        },
+        {
+          $group: {
+            _id: null,
+            reservations: { $sum: 1 },
+          },
+        },
+      ]),
+    ]);
+
+    const daily = currentAgg.map((d) => ({
+      date: d._id as string,
+      reservations: d.reservations as number,
+    }));
+
+    const currentTotal = daily.reduce((sum, d) => sum + d.reservations, 0);
+    const previousTotal = (previousAgg[0]?.reservations as number | undefined) ?? 0;
+    const paceDelta = currentTotal - previousTotal;
+    const paceChangePercentage =
+      previousTotal > 0 ? Math.round((paceDelta / previousTotal) * 1000) / 10 : null;
+
+    res.json({
+      startDate: startStr,
+      endDate: endStr,
+      previousStartDate: prevStart.toISOString().slice(0, 10),
+      previousEndDate: new Date(windowStart.getTime() - 86400000).toISOString().slice(0, 10),
+      windowDays: diffDays,
+      pickupRule:
+        'Unique non-cancelled reservations grouped by creation date (createdAt UTC).',
+      currentTotal,
+      previousTotal,
+      paceDelta,
+      paceChangePercentage,
+      daily,
+    });
   })
 );
 
