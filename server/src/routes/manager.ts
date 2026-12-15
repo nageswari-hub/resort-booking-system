@@ -830,6 +830,7 @@ router.patch(
 );
 
 router.get(
+  '/room-type-performance',
   '/booking-pickup-pace',
   asyncHandler(async (req, res) => {
     const requestedResortId = req.query.resortId as string | undefined;
@@ -839,6 +840,7 @@ router.get(
       req.user?.assignedResortId &&
       requestedResortId !== req.user.assignedResortId
     ) {
+      throw new AppError(403, 'You can only view room-type performance for your assigned resort');
       throw new AppError(403, 'You can only view booking pickup pace for your assigned resort');
     }
     const resortId = getScopedResortId(req, requestedResortId);
@@ -866,6 +868,23 @@ router.get(
     const windowEndExclusive = new Date(windowEndInclusive);
     windowEndExclusive.setUTCDate(windowEndExclusive.getUTCDate() + 1);
 
+    const resortFilter: Record<string, unknown> = {};
+    if (resortId && mongoose.Types.ObjectId.isValid(resortId)) {
+      resortFilter.resortId = new mongoose.Types.ObjectId(resortId);
+    }
+
+    const [roomTypes, roomAgg, bookingAgg] = await Promise.all([
+      RoomType.find(resortFilter).sort({ basePrice: 1 }).lean(),
+      Room.aggregate([
+        { $match: { ...resortFilter, isActive: { $ne: false } } },
+        { $group: { _id: '$roomTypeId', activeRooms: { $sum: 1 } } },
+      ]),
+      Booking.aggregate([
+        {
+          $match: {
+            ...resortFilter,
+            status: { $ne: 'cancelled' },
+            checkIn: { $gte: windowStart, $lt: windowEndExclusive },
     const prevStart = new Date(windowStart);
     prevStart.setUTCDate(prevStart.getUTCDate() - diffDays);
 
@@ -886,6 +905,62 @@ router.get(
         },
         {
           $group: {
+            _id: '$roomTypeId',
+            totalRevenue: { $sum: '$pricingBreakdown.totalAmount' },
+            roomRevenue: { $sum: '$pricingBreakdown.roomSubtotal' },
+            nightsSold: { $sum: '$nights' },
+            bookingsCount: { $sum: 1 },
+          },
+        },
+      ]),
+    ]);
+
+    const roomCountMap = new Map<string, number>(
+      roomAgg.map((r) => [String(r._id), r.activeRooms as number])
+    );
+    const bookingMap = new Map(
+      bookingAgg.map((b) => [
+        String(b._id),
+        {
+          totalRevenue: (b.totalRevenue as number) || 0,
+          roomRevenue: (b.roomRevenue as number) || 0,
+          nightsSold: (b.nightsSold as number) || 0,
+          bookingsCount: (b.bookingsCount as number) || 0,
+        },
+      ])
+    );
+
+    const performance = roomTypes.map((rt) => {
+      const rtId = rt._id.toString();
+      const activeRooms = roomCountMap.get(rtId) ?? 0;
+      const stats = bookingMap.get(rtId) ?? {
+        totalRevenue: 0,
+        roomRevenue: 0,
+        nightsSold: 0,
+        bookingsCount: 0,
+      };
+      const availableRoomNights = activeRooms * diffDays;
+      const occupancyPercentage =
+        availableRoomNights > 0
+          ? Math.min(100, Math.round((stats.nightsSold / availableRoomNights) * 1000) / 10)
+          : 0;
+      const adr =
+        stats.nightsSold > 0
+          ? Math.round((stats.roomRevenue / stats.nightsSold) * 100) / 100
+          : 0;
+
+      return {
+        roomTypeId: rtId,
+        name: rt.name,
+        category: rt.category,
+        activeRooms,
+        nightsSold: stats.nightsSold,
+        bookingsCount: stats.bookingsCount,
+        occupancyPercentage,
+        adr,
+        totalRevenue: Math.round(stats.totalRevenue * 100) / 100,
+      };
+    });
             _id: { $dateToString: { format: '%Y-%m-%d', date: '$createdAt', timezone: 'UTC' } },
             reservations: { $sum: 1 },
           },
@@ -922,6 +997,8 @@ router.get(
     res.json({
       startDate: startStr,
       endDate: endStr,
+      windowDays: diffDays,
+      roomTypes: performance,
       previousStartDate: prevStart.toISOString().slice(0, 10),
       previousEndDate: new Date(windowStart.getTime() - 86400000).toISOString().slice(0, 10),
       windowDays: diffDays,
@@ -938,6 +1015,7 @@ router.get(
 
 router.get(
   '/lead-time-report',
+  '/cancellation-analytics',
   asyncHandler(async (req, res) => {
     const requestedResortId = req.query.resortId as string | undefined;
     if (
@@ -947,6 +1025,7 @@ router.get(
       requestedResortId !== req.user.assignedResortId
     ) {
       throw new AppError(403, 'You can only view lead-time reports for your assigned resort');
+      throw new AppError(403, 'You can only view cancellation analytics for your assigned resort');
     }
     const resortId = getScopedResortId(req, requestedResortId);
 
@@ -1043,6 +1122,99 @@ router.get(
       totalBookings,
       averageLeadDays,
       segments,
+    const matchBase: Record<string, unknown> = {
+      checkIn: { $gte: windowStart, $lt: windowEndExclusive },
+    };
+    if (resortId && mongoose.Types.ObjectId.isValid(resortId)) {
+      matchBase.resortId = new mongoose.Types.ObjectId(resortId);
+    }
+
+    const [roomTypes, byTypeAgg, dailyAgg] = await Promise.all([
+      RoomType.find(resortId ? { resortId } : {}).select('name category').lean(),
+      Booking.aggregate([
+        { $match: matchBase },
+        {
+          $group: {
+            _id: '$roomTypeId',
+            totalBookings: { $sum: 1 },
+            cancelledCount: {
+              $sum: { $cond: [{ $eq: ['$status', 'cancelled'] }, 1, 0] },
+            },
+            noShowCount: {
+              $sum: { $cond: [{ $eq: ['$status', 'no_show'] }, 1, 0] },
+            },
+          },
+        },
+      ]),
+      Booking.aggregate([
+        { $match: matchBase },
+        {
+          $group: {
+            _id: { $dateToString: { format: '%Y-%m-%d', date: '$checkIn', timezone: 'UTC' } },
+            totalBookings: { $sum: 1 },
+            cancelledCount: {
+              $sum: { $cond: [{ $eq: ['$status', 'cancelled'] }, 1, 0] },
+            },
+            noShowCount: {
+              $sum: { $cond: [{ $eq: ['$status', 'no_show'] }, 1, 0] },
+            },
+          },
+        },
+        { $sort: { _id: 1 } },
+      ]),
+    ]);
+
+    const rtMap = new Map(roomTypes.map((rt) => [rt._id.toString(), rt]));
+
+    let totalBookings = 0;
+    let cancelledCount = 0;
+    let noShowCount = 0;
+
+    const byRoomType = byTypeAgg.map((row) => {
+      const total = (row.totalBookings as number) || 0;
+      const cancelled = (row.cancelledCount as number) || 0;
+      const noShow = (row.noShowCount as number) || 0;
+      totalBookings += total;
+      cancelledCount += cancelled;
+      noShowCount += noShow;
+
+      const rt = rtMap.get(String(row._id));
+      return {
+        roomTypeId: String(row._id),
+        name: rt?.name || 'Unknown Category',
+        category: rt?.category || 'suite',
+        totalBookings: total,
+        cancelledCount: cancelled,
+        noShowCount: noShow,
+        cancellationRate: total > 0 ? Math.round((cancelled / total) * 1000) / 10 : 0,
+        noShowRate: total > 0 ? Math.round((noShow / total) * 1000) / 10 : 0,
+      };
+    });
+
+    const cancellationRate =
+      totalBookings > 0 ? Math.round((cancelledCount / totalBookings) * 1000) / 10 : 0;
+    const noShowRate =
+      totalBookings > 0 ? Math.round((noShowCount / totalBookings) * 1000) / 10 : 0;
+
+    const daily = dailyAgg.map((d) => ({
+      date: d._id as string,
+      totalBookings: (d.totalBookings as number) || 0,
+      cancelledCount: (d.cancelledCount as number) || 0,
+      noShowCount: (d.noShowCount as number) || 0,
+    }));
+
+    res.json({
+      startDate: startStr,
+      endDate: endStr,
+      dateBasis: 'Scheduled stay checkIn date (UTC)',
+      denominatorRule: 'All unique bookings with checkIn in the selected date range.',
+      totalBookings,
+      cancelledCount,
+      noShowCount,
+      cancellationRate,
+      noShowRate,
+      byRoomType,
+      daily,
     });
   })
 );
