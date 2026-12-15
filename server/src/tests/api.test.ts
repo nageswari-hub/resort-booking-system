@@ -624,6 +624,66 @@ describe('Resort Booking Platform API', () => {
       ]);
     });
 
+    const pendingEarly = (bookingCode = 'AUR-77102B') => Booking.findOneAndUpdate(
+      { bookingCode }, { requestedArrivalTime: '10:30', earlyCheckInStatus: 'pending' }, { new: true }
+    ).orFail();
+    const decide = (id: string, decision = 'approved', token = staffToken) =>
+      request(app).patch(`/api/staff/bookings/${id}/early-check-in`)
+        .set('Authorization', `Bearer ${token}`).send({ decision });
+
+    it('accepts only early times at booking and starts the request pending', async () => {
+      const source = await Booking.findOne({ bookingCode: 'AUR-77102B' }).orFail();
+      const create = (requestedArrivalTime: string) => request(app).post('/api/bookings')
+        .set('Authorization', `Bearer ${guestToken}`).send({
+          resortId: source.resortId, roomTypeId: source.roomTypeId, guestsCount: 1,
+          checkIn: '2028-05-12', checkOut: '2028-05-14', requestedArrivalTime,
+        });
+      await create('14:00').expect(400);
+      await create('09:65').expect(400);
+      const res = await create('10:30').expect(201);
+      expect(res.body.booking).toMatchObject({ requestedArrivalTime: '10:30', earlyCheckInStatus: 'pending' });
+    });
+
+    it('approves once without checking in or occupying the room', async () => {
+      const booking = await pendingEarly();
+      const room = await Room.findByIdAndUpdate(booking.roomId, { housekeepingStatus: 'available' }).orFail();
+      try {
+        const approved = await decide(booking.id).expect(200);
+        expect(approved.body.booking).toMatchObject({ status: 'confirmed', earlyCheckInStatus: 'approved' });
+        expect((await Booking.findById(booking.id))?.checkedInAt).toBeNull();
+        expect((await Room.findById(room.id))?.housekeepingStatus).toBe('available');
+        await decide(booking.id, 'rejected').expect(409);
+      } finally {
+        await Room.updateOne({ _id: room.id }, { housekeepingStatus: room.housekeepingStatus });
+      }
+    });
+
+    it('blocks approval for a dirty room but allows rejection', async () => {
+      const booking = await pendingEarly();
+      const room = await Room.findByIdAndUpdate(booking.roomId, { housekeepingStatus: 'dirty' }).orFail();
+      try {
+        await decide(booking.id).expect(409);
+        const rejected = await decide(booking.id, 'rejected').expect(200);
+        expect(rejected.body.booking).toMatchObject({ status: 'confirmed', earlyCheckInStatus: 'rejected' });
+      } finally {
+        await Room.updateOne({ _id: room.id }, { housekeepingStatus: room.housekeepingStatus });
+      }
+    });
+
+    it('limits early decisions to authorized users and pending confirmed stays at their resort', async () => {
+      const own = await pendingEarly();
+      const other = await pendingEarly('AUR-55210D');
+      const inHouse = await pendingEarly('AUR-90421A');
+      const res = await request(app).get('/api/staff/overview').set('Authorization', `Bearer ${staffToken}`).expect(200);
+      expect(res.body.earlyCheckIns).toEqual([expect.objectContaining({ _id: own.id, requestedArrivalTime: '10:30' })]);
+      await decide(own.id, 'approved', guestToken).expect(403);
+      await decide(other.id).expect(404);
+      await decide(other.id, 'rejected').expect(404);
+      await decide(inHouse.id).expect(409);
+      await Booking.updateOne({ _id: own.id }, { checkIn: new Date(Date.now() - 86400000) });
+      await decide(own.id).expect(409);
+    });
+
     it('persists fulfillment and reopens edited guest requests without fulfilling stale text', async () => {
       const overview = () => request(app).get('/api/staff/overview?search=unrelated')
         .set('Authorization', `Bearer ${staffToken}`).expect(200);

@@ -126,12 +126,18 @@ router.get(
         .sort({ [field]: 1, bookingCode: 1 })
         .lean();
     const [upcomingArrivals, upcomingDepartures, checkIns, checkouts, pendingTickets,
-      specialRequests, resorts, bookings, rooms, tickets, staffUsers] = await Promise.all([
+      earlyCheckIns, specialRequests, resorts, bookings, rooms, tickets, staffUsers] = await Promise.all([
       upcoming('checkIn', arrivals.status),
       upcoming('checkOut', departures.status),
       Booking.countDocuments({ ...resortFilter, checkedInAt: today }),
       Booking.countDocuments({ ...resortFilter, checkedOutAt: today }),
       ServiceRequest.countDocuments({ ...resortFilter, status: { $ne: 'resolved' } }),
+      Booking.find({ ...resortFilter, status: 'confirmed', earlyCheckInStatus: { $exists: true } })
+        .select('bookingCode guestId roomId checkIn requestedArrivalTime earlyCheckInStatus')
+        .populate('guestId', 'fullName')
+        .populate('roomId', 'roomNumber housekeepingStatus isActive')
+        .sort({ checkIn: 1, requestedArrivalTime: 1 })
+        .lean(),
       Booking.find({ ...resortFilter, status: { $in: ['confirmed', 'checked_in'] }, specialRequests: /\S/ })
         .select('bookingCode guestId specialRequests specialRequestsFulfilled')
         .populate('guestId', 'fullName')
@@ -221,6 +227,7 @@ router.get(
       operations: { expectedArrivals, expectedDepartures, checkIns, checkouts, pendingTickets },
       resorts,
       bookings: filteredBookings,
+      earlyCheckIns,
       specialRequests,
       rooms: filteredRooms,
       roomOptions: {
@@ -244,6 +251,47 @@ router.get(
         roomGuests,
       },
     });
+  })
+);
+
+router.patch(
+  '/bookings/:id/early-check-in',
+  validateBody(z.object({ decision: z.enum(['approved', 'rejected']) }).strict()),
+  asyncHandler(async (req, res) => {
+    const { role, assignedResortId } = req.user!;
+    if (role !== 'admin' && !assignedResortId) throw new AppError(403, 'No assigned resort.');
+    const scope = role === 'admin' ? {} : { resortId: assignedResortId };
+    const booking = await Booking.findOne({ _id: req.params.id, ...scope });
+    if (!booking) throw new AppError(404, 'Booking not found.');
+    if (booking.status !== 'confirmed' || booking.earlyCheckInStatus !== 'pending' || !booking.requestedArrivalTime) {
+      throw new AppError(409, 'This booking has no eligible pending request.');
+    }
+
+    const { decision } = req.body;
+    if (decision === 'approved') {
+      const resort = await Resort.findById(booking.resortId).select('checkInTime status');
+      if (!resort || resort.status !== 'active' || booking.requestedArrivalTime >= resort.checkInTime ||
+          booking.checkIn.getTime() < new Date().setUTCHours(0, 0, 0, 0) || booking.checkedInAt || booking.checkedOutAt) {
+        throw new AppError(409, 'This booking is not eligible for early check-in.');
+      }
+      const ready = await Room.exists({
+        _id: booking.roomId, resortId: booking.resortId, roomTypeId: booking.roomTypeId,
+        isActive: true, housekeepingStatus: 'available',
+      });
+      if (!ready) throw new AppError(409, 'The assigned room is not ready for early check-in.');
+    }
+
+    const updated = await Booking.findOneAndUpdate({
+      _id: booking._id, resortId: booking.resortId, roomId: booking.roomId,
+      status: 'confirmed', earlyCheckInStatus: 'pending', checkIn: booking.checkIn,
+      requestedArrivalTime: booking.requestedArrivalTime,
+    }, { $set: { earlyCheckInStatus: decision } }, { new: true }).select('bookingCode status earlyCheckInStatus');
+    if (!updated) throw new AppError(409, 'The booking changed. Refresh and try again.');
+    await recordAudit({
+      req, action: 'EARLY_CHECK_IN_' + decision.toUpperCase(), entityType: 'Booking',
+      entityId: booking.id, details: `Early check-in ${decision} for ${booking.bookingCode}`,
+    });
+    res.json({ booking: updated });
   })
 );
 

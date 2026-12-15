@@ -36,6 +36,8 @@ export interface IBooking extends Document {
   status: BookingStatus;
   paymentStatus: PaymentStatus;
   specialRequests?: string;
+  requestedArrivalTime?: string;
+  earlyCheckInStatus?: 'pending' | 'approved' | 'rejected';
   specialRequestsFulfilled?: boolean;
   checkedInAt?: Date | null;
   checkedOutAt?: Date | null;
@@ -92,6 +94,8 @@ const bookingSchema = new Schema<IBooking>(
       default: 'paid',
     },
     specialRequests: { type: String, default: '' },
+    requestedArrivalTime: { type: String, match: /^([01]\d|2[0-3]):[0-5]\d$/ },
+    earlyCheckInStatus: { type: String, enum: ['pending', 'approved', 'rejected'] },
     specialRequestsFulfilled: { type: Boolean, default: false },
     checkedInAt: { type: Date, default: null },
     checkedOutAt: { type: Date, default: null },

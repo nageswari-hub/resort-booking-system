@@ -55,6 +55,12 @@ interface GuestRequest {
 }
 
 interface StaffOverview {
+  earlyCheckIns: Array<Pick<GuestRequest, '_id' | 'guestId' | 'bookingCode'> & {
+    checkIn: string;
+    requestedArrivalTime: string;
+    earlyCheckInStatus: 'pending' | 'approved' | 'rejected';
+    roomId: Pick<RoomUnit, 'roomNumber' | 'housekeepingStatus' | 'isActive'> | null;
+  }>;
   specialRequests: GuestRequest[];
   upcomingArrivals: BookingDetails[];
   upcomingDepartures: BookingDetails[];
@@ -215,7 +221,7 @@ export function StaffDashboard() {
   }, []);
   const greeting = staffGreeting(user, data?.resorts, now);
   const [selectedResortId, setSelectedResortId] = useState<string>('');
-  const [tab, setTab] = useState<'desk' | 'rooms' | 'tickets' | 'requests'>('desk');
+  const [tab, setTab] = useState<'desk' | 'rooms' | 'tickets' | 'requests' | 'early'>('desk');
   const [requestError, setRequestError] = useState('');
   const [loading, setLoading] = useState(true);
   const [filters, setFilters] = useState<FilterState>({
@@ -347,17 +353,17 @@ export function StaffDashboard() {
     await loadOverview();
   };
 
-  const fulfillRequest = async (request: GuestRequest) => {
-    setActionLoading(request._id);
+  const updateRequest = async (id: string, action: 'fulfill-request' | 'early-check-in', body: Record<string, string>) => {
+    setActionLoading(id);
     setRequestError('');
     try {
-      await apiRequest(`/staff/bookings/${request._id}/fulfill-request`, {
+      await apiRequest(`/staff/bookings/${id}/${action}`, {
         method: 'PATCH',
-        body: JSON.stringify({ specialRequests: request.specialRequests }),
+        body: JSON.stringify(body),
       });
       await loadOverview();
     } catch (error) {
-      setRequestError(error instanceof Error ? error.message : 'Unable to fulfill this request.');
+      setRequestError(error instanceof Error ? error.message : 'Unable to update this request.');
     } finally {
       setActionLoading(null);
     }
@@ -539,10 +545,11 @@ export function StaffDashboard() {
           { id: 'rooms', label: `Housekeeping Matrix (${rooms.length})` },
           { id: 'tickets', label: `Service Tickets (${tickets.length})` },
           { id: 'requests', label: `Guest Special Requests (${data?.specialRequests.length ?? 0})` },
+          { id: 'early', label: `Early Check-in (${data?.earlyCheckIns.length ?? 0})` },
         ].map((item) => (
           <button
             key={item.id}
-            onClick={() => setTab(item.id as typeof tab)}
+            onClick={() => { setRequestError(''); setTab(item.id as typeof tab); }}
             className={`rounded-full px-5 py-2 text-xs font-semibold transition-colors cursor-pointer ${
               tab === item.id
                 ? 'bg-[#0F2926] text-white'
@@ -870,6 +877,39 @@ export function StaffDashboard() {
             </table>
           )}
         </div>
+      ) : tab === 'early' ? (
+        <section aria-label="Early check-in requests" className="mt-6 space-y-3">
+          {requestError && <p role="alert" className="text-sm text-rose-700">{requestError}</p>}
+          {!data?.earlyCheckIns.length ? (
+            <p className="text-sm text-stone-600">No early check-in requests for confirmed bookings.</p>
+          ) : <p className="text-sm text-stone-600">Times are local to the resort. Approval leaves the guest booked until front desk check-in.</p>}
+          {data?.earlyCheckIns.map(item => {
+            const ready = item.roomId?.isActive && item.roomId.housekeepingStatus === 'available';
+            const eligible = ready && item.checkIn.slice(0, 10) >= operationsDay;
+            return (
+              <article key={item._id} className="flex flex-wrap items-center gap-4 rounded-2xl border border-stone-200 bg-white p-5 shadow-xs">
+                <div className="flex-1 basis-60">
+                  <h3 className="font-semibold text-[#0F2926]">{item.guestId?.fullName || 'Guest'}
+                    <span className="ml-3 font-mono text-xs text-[#9E7840]">{item.bookingCode}</span>
+                  </h3>
+                  <p className="mt-1 text-sm text-stone-600">Requested arrival · {formatDateShort(item.checkIn)} at <strong>{item.requestedArrivalTime}</strong></p>
+                </div>
+                <span className="text-sm text-stone-600">Room {item.roomId?.roomNumber || 'unassigned'} · {ready ? 'Ready' : 'Not ready'}</span>
+                <StatusBadge status={item.earlyCheckInStatus} />
+                {item.earlyCheckInStatus === 'pending' && (
+                  <div className="flex gap-2">
+                    <button disabled={!eligible || !!actionLoading || loading}
+                      onClick={() => updateRequest(item._id, 'early-check-in', { decision: 'approved' })}
+                      className="cursor-pointer rounded-full bg-[#0F2926] px-4 py-2 text-xs font-semibold text-white disabled:opacity-40">Approve</button>
+                    <button disabled={!!actionLoading || loading}
+                      onClick={() => updateRequest(item._id, 'early-check-in', { decision: 'rejected' })}
+                      className="cursor-pointer rounded-full border border-rose-200 px-4 py-2 text-xs font-semibold text-rose-700 disabled:opacity-40">Reject</button>
+                  </div>
+                )}
+              </article>
+            );
+          })}
+        </section>
       ) : tab === 'requests' ? (
         <section aria-label="Guest special requests" className="mt-6 space-y-3">
           {requestError && <p role="alert" className="text-sm text-rose-700">{requestError}</p>}
@@ -889,7 +929,7 @@ export function StaffDashboard() {
               {!request.specialRequestsFulfilled && (
                 <button
                   disabled={!!actionLoading || loading}
-                  onClick={() => fulfillRequest(request)}
+                  onClick={() => updateRequest(request._id, 'fulfill-request', { specialRequests: request.specialRequests })}
                   className="inline-flex cursor-pointer items-center gap-2 rounded-full bg-[#0F2926] px-4 py-2 text-xs font-semibold text-white disabled:opacity-50"
                 >
                   <CheckCircle2 className="h-4 w-4" />

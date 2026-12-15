@@ -17,6 +17,7 @@ const createBookingSchema = z.object({
   guestsCount: z.number().int().min(1).max(12),
   addOnCodes: z.array(z.string()).optional(),
   specialRequests: z.string().max(500).optional(),
+  requestedArrivalTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).optional(),
 });
 
 const updateBookingSchema = z
@@ -53,6 +54,7 @@ router.post(
       roomTypeId,
       guestId: req.user!.userId,
       checkInInput: checkIn,
+      requestedArrivalTime: req.body.requestedArrivalTime,
       checkOutInput: checkOut,
       guestsCount,
       addOnCodes,
