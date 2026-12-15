@@ -424,6 +424,7 @@ export function AdminDashboard() {
                     <input
                       type="search"
                       value={resortSearch}
+                      maxLength={100}
                       onChange={(event) => setResortSearch(event.target.value)}
                       placeholder="Search resorts by name"
                       aria-label="Search resorts by name"
