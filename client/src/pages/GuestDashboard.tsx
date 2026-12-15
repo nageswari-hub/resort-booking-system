@@ -16,6 +16,12 @@ import { apiRequest } from '../lib/api';
 import { formatCurrencyExact, formatDateShort } from '../lib/format';
 import { Booking, ServiceRequestItem } from '../types';
 
+const SERVICE_REQUEST_STEPS = [
+  { status: 'open', label: 'Open' },
+  { status: 'in_progress', label: 'In progress' },
+  { status: 'resolved', label: 'Resolved' },
+] as const;
+
 export function GuestDashboard() {
   const { user, updateProfile } = useAuth();
   const [bookings, setBookings] = useState<Booking[]>([]);
@@ -562,21 +568,69 @@ export function GuestDashboard() {
               {requests.length === 0 ? (
                 <p className="text-xs text-stone-500">No service requests submitted yet.</p>
               ) : (
-                requests.map((r) => (
-                  <div
-                    key={r._id}
-                    className="rounded-2xl border border-stone-200 bg-[#FAF8F5] p-3.5"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[11px] font-semibold uppercase tracking-wider text-[#9E7840]">
-                        {r.category} • {r.bookingId?.bookingCode}
-                      </span>
-                      <StatusBadge status={r.status} />
+                requests.map((r) => {
+                  const currentStep = SERVICE_REQUEST_STEPS.findIndex(
+                    (step) => step.status === r.status
+                  );
+
+                  return (
+                    <div
+                      key={r._id}
+                      className="rounded-2xl border border-stone-200 bg-[#FAF8F5] p-3.5"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <span className="text-[11px] font-semibold uppercase tracking-wider text-[#9E7840]">
+                            {r.category}
+                          </span>
+                          <StatusBadge status={r.priority} />
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <StatusBadge status={r.status} />
+                          <time
+                            dateTime={r.createdAt}
+                            className="text-[11px] text-stone-500"
+                          >
+                            Requested {formatDateShort(r.createdAt)}
+                          </time>
+                        </div>
+                      </div>
+                      <p className="mt-1 text-sm font-semibold text-[#0F2926]">{r.title}</p>
+                      {r.notes && <p className="mt-0.5 text-xs text-stone-600">{r.notes}</p>}
+                      <p className="mt-1 text-[11px] text-stone-500">
+                        Reservation:{' '}
+                        <span className="font-medium text-stone-700">
+                          {r.bookingId?.bookingCode || 'Unavailable'}
+                        </span>
+                      </p>
+                      <ol
+                        aria-label={`Request progress: ${r.status.replace(/_/g, ' ')}`}
+                        className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-stone-200 pt-2"
+                      >
+                        {SERVICE_REQUEST_STEPS.map((step, index) => (
+                          <li
+                            key={step.status}
+                            aria-current={index === currentStep ? 'step' : undefined}
+                            className={`flex items-center gap-1.5 text-[11px] ${
+                              index === currentStep
+                                ? 'font-semibold text-[#0F2926]'
+                                : index < currentStep
+                                  ? 'text-emerald-700'
+                                  : 'text-stone-400'
+                            }`}
+                          >
+                            <span
+                              className={`h-2 w-2 rounded-full ${
+                                index <= currentStep ? 'bg-emerald-600' : 'bg-stone-300'
+                              }`}
+                            />
+                            {step.label}
+                          </li>
+                        ))}
+                      </ol>
                     </div>
-                    <p className="mt-1 text-sm font-semibold text-[#0F2926]">{r.title}</p>
-                    {r.notes && <p className="mt-0.5 text-xs text-stone-600">{r.notes}</p>}
-                  </div>
-                ))
+                  );
+                })
               )}
             </div>
           </div>

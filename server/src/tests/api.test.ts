@@ -67,6 +67,34 @@ describe('Resort Booking Platform API', () => {
     expect(adm.body.resorts.length).toBeGreaterThanOrEqual(3);
   });
 
+  it('returns service request tracking fields only to the owning guest', async () => {
+    const guestRequests = await request(app)
+      .get('/api/guest-services')
+      .set('Authorization', `Bearer ${guestToken}`);
+
+    expect(guestRequests.status).toBe(200);
+    expect(guestRequests.body.requests.length).toBeGreaterThan(0);
+    expect(guestRequests.body.requests[0]).toMatchObject({
+      category: expect.any(String),
+      priority: expect.any(String),
+      status: expect.any(String),
+      createdAt: expect.any(String),
+      bookingId: { bookingCode: expect.any(String) },
+    });
+
+    const otherGuest = await request(app).post('/api/auth/register').send({
+      fullName: 'Service Request Guest',
+      email: 'service-request-guest@example.com',
+      password: 'Password123!',
+    });
+    const otherGuestRequests = await request(app)
+      .get('/api/guest-services')
+      .set('Authorization', `Bearer ${otherGuest.body.token}`);
+
+    expect(otherGuestRequests.status).toBe(200);
+    expect(otherGuestRequests.body.requests).toEqual([]);
+  });
+
   it('updates only the authenticated guest profile fields', async () => {
     const firstGuest = await request(app).post('/api/auth/register').send({
       fullName: 'Profile Guest One',
