@@ -624,6 +624,33 @@ describe('Resort Booking Platform API', () => {
       ]);
     });
 
+    it('keeps today’s resort totals independent of booking and ticket filters', async () => {
+      const today = new Date();
+      await Booking.updateOne({ bookingCode: 'AUR-90421A' }, { checkOut: today });
+      await Booking.updateOne({ bookingCode: 'AUR-55210D' }, { checkIn: today });
+      const overview = () => request(app).get('/api/staff/overview')
+        .set('Authorization', `Bearer ${staffToken}`);
+      const all = await overview().expect(200);
+      const filtered = await overview().query({ search: 'missing-code', ticketStatus: 'resolved' }).expect(200);
+      expect(filtered.body.bookings).toHaveLength(0);
+      expect(filtered.body.operations).toEqual({
+        expectedArrivals: 1, expectedDepartures: 1, checkIns: 0, checkouts: 0,
+        pendingTickets: all.body.tickets.filter((ticket: { status: string }) => ticket.status !== 'resolved').length,
+      });
+    });
+
+    it('counts both completed events for a same-day stay by actual timestamps', async () => {
+      const today = new Date();
+      await Booking.updateOne({ bookingCode: 'AUR-77102B' }, {
+        status: 'checked_out', checkedInAt: today, checkedOutAt: today,
+      });
+      const res = await request(app).get('/api/staff/overview')
+        .set('Authorization', `Bearer ${staffToken}`).expect(200);
+      expect(res.body.operations).toMatchObject({
+        expectedArrivals: 0, expectedDepartures: 0, checkIns: 1, checkouts: 1,
+      });
+    });
+
     it('prevents check-in of already checked-in booking', async () => {
       const overview = await request(app)
         .get('/api/staff/overview')

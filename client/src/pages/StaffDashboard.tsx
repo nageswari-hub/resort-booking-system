@@ -39,6 +39,13 @@ interface StaffUser {
 }
 
 interface StaffOverview {
+  operations: {
+    expectedArrivals: number;
+    expectedDepartures: number;
+    checkIns: number;
+    checkouts: number;
+    pendingTickets: number;
+  };
   activeResortId: string | null;
   resorts: Array<{ _id: string; name: string; location: string }>;
   bookings: Booking[];
@@ -274,9 +281,10 @@ export function StaffDashboard() {
   const hasActiveTicketFilters = filters.ticketAssignee || filters.ticketPriority || filters.ticketStatus;
   const hasActiveRoomFilters = filters.roomStatus || filters.roomFloor;
 
+  const operationsDay = now.toISOString().slice(0, 10);
   useEffect(() => {
     loadOverview();
-  }, []);
+  }, [operationsDay]);
 
   const handleCheckIn = (booking: Booking) => {
     setPendingCheckIn(booking);
@@ -377,10 +385,9 @@ export function StaffDashboard() {
   const rooms = data?.rooms || [];
   const tickets = data?.tickets || [];
 
-  const confirmedCount = bookings.filter((b) => b.status === 'confirmed').length;
+  const operations = data?.operations;
   const inHouseCount = bookings.filter((b) => b.status === 'checked_in').length;
   const readyRoomsCount = rooms.filter((r) => r.housekeepingStatus === 'available').length;
-  const openTicketsCount = tickets.filter((t) => t.status !== 'resolved').length;
 
   return (
     <DashboardShell
@@ -407,12 +414,38 @@ export function StaffDashboard() {
         )
       }
     >
+      <h2 className="text-lg font-semibold text-[#0F2926]">Today’s operations (UTC)</h2>
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <KpiCard
-          label="Pending Arrivals"
-          value={confirmedCount}
-          subtitle="Confirmed reservations awaiting check-in"
+          label="Expected Arrivals"
+          value={operations?.expectedArrivals ?? '—'}
+          subtitle="Awaiting check-in today"
           icon={<DoorOpen className="h-5 w-5" />}
+        />
+        <KpiCard
+          label="Expected Departures"
+          value={operations?.expectedDepartures ?? '—'}
+          subtitle="Due to check out today"
+          icon={<ArrowRight className="h-5 w-5" />}
+          accent="gold"
+        />
+        <KpiCard
+          label="Completed Check-ins"
+          value={operations?.checkIns ?? '—'}
+          icon={<LogIn className="h-5 w-5" />}
+        />
+        <KpiCard
+          label="Completed Checkouts"
+          value={operations?.checkouts ?? '—'}
+          icon={<LogOut className="h-5 w-5" />}
+          accent="slate"
+        />
+        <KpiCard
+          label="Pending Service Tickets"
+          value={operations?.pendingTickets ?? '—'}
+          subtitle="Open or in progress"
+          icon={<ClipboardList className="h-5 w-5" />}
+          accent="rose"
         />
         <KpiCard
           label="In-House Guests"
@@ -427,13 +460,6 @@ export function StaffDashboard() {
           subtitle="Clean & inspected"
           icon={<BedDouble className="h-5 w-5" />}
           accent="slate"
-        />
-        <KpiCard
-          label="Active Service Tickets"
-          value={openTicketsCount}
-          subtitle="Concierge & housekeeping queue"
-          icon={<ClipboardList className="h-5 w-5" />}
-          accent="rose"
         />
       </div>
 
