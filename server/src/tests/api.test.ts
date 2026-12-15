@@ -624,6 +624,37 @@ describe('Resort Booking Platform API', () => {
       ]);
     });
 
+    it('lists confirmed resort arrivals nearest first independently of queue filters', async () => {
+      const lastDay = new Date();
+      lastDay.setUTCDate(lastDay.getUTCDate() + 6);
+      lastDay.setUTCHours(23, 59, 59, 999);
+      await Booking.updateOne({ bookingCode: 'AUR-90421A' }, { status: 'confirmed', checkIn: lastDay });
+      await Booking.updateOne({ bookingCode: 'AUR-31984E' }, { status: 'cancelled', checkIn: lastDay });
+      const res = await request(app).get('/api/staff/overview?view=in-house')
+        .set('Authorization', `Bearer ${staffToken}`).expect(200);
+      expect(res.body.upcomingArrivals).toEqual([
+        expect.objectContaining({
+          bookingCode: 'AUR-77102B', status: 'confirmed',
+          guestId: expect.objectContaining({ fullName: expect.any(String) }),
+          roomId: expect.objectContaining({ roomNumber: expect.any(String) }),
+        }),
+        expect.objectContaining({ bookingCode: 'AUR-90421A', checkIn: lastDay.toISOString() }),
+      ]);
+      expect(res.body.operations.expectedArrivals).toBe(1);
+    });
+
+    it('excludes past arrivals and midnight immediately after the seven-day window', async () => {
+      const boundary = new Date();
+      boundary.setUTCHours(0, 0, 0, 0);
+      boundary.setUTCDate(boundary.getUTCDate() + 7);
+      await Booking.updateOne({ bookingCode: 'AUR-77102B' }, { checkIn: boundary });
+      await Booking.updateOne({ bookingCode: 'AUR-90421A' }, { status: 'confirmed' });
+      const res = await request(app).get('/api/staff/overview')
+        .set('Authorization', `Bearer ${staffToken}`).expect(200);
+      expect(res.body.upcomingArrivals).toEqual([]);
+      expect(res.body.operations.expectedArrivals).toBe(0);
+    });
+
     it('keeps today’s resort totals independent of booking and ticket filters', async () => {
       const today = new Date();
       await Booking.updateOne({ bookingCode: 'AUR-90421A' }, { checkOut: today });
