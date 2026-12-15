@@ -7,6 +7,8 @@ import { seedDatabase } from '../seed/seedData.js';
 import { Room } from '../models/Room.js';
 import { Resort } from '../models/Resort.js';
 import { Booking } from '../models/Booking.js';
+import { ServiceRequest } from '../models/ServiceRequest.js';
+import { env } from '../config/env.js';
 
 let mongod: MongoMemoryServer;
 const app = createApp();
@@ -1568,6 +1570,42 @@ describe('Resort Booking Platform API', () => {
 
     const reportIssue = (roomId: string, token = staffToken) => request(app).post('/api/staff/tickets')
       .set('Authorization', `Bearer ${token}`).send({ roomId, description: 'Leaking sink', priority: 'high' });
+
+    it('filters overdue open and in-progress tickets by current priority and removes resolved alerts', async () => {
+      const auth = `Bearer ${staffToken}`;
+      const overdue = () => request(app).get('/api/staff/overview?ticketStatus=overdue').set('Authorization', auth).expect(200);
+      const high = await ServiceRequest.findOne({ priority: 'high' }).orFail();
+      const normal = await ServiceRequest.findOne({ priority: 'normal' }).orFail();
+      const createdAt = new Date(Date.now() - (env.ticketHours.high + 1) * 3600000);
+      await ServiceRequest.collection.updateMany({}, { $set: { createdAt } });
+      const first = (await overdue()).body;
+      expect(first.tickets.map((t: { _id: string }) => t._id)).toEqual([high.id]);
+      expect(first.ticketDeadlines).toContainEqual(expect.objectContaining({
+        _id: normal.id, assignee: expect.any(String),
+        due: new Date(createdAt.getTime() + env.ticketHours.normal * 3600000).toISOString(),
+      }));
+      await request(app).patch(`/api/staff/tickets/${normal.id}`).set('Authorization', auth).send({ priority: 'urgent' }).expect(200);
+      expect((await overdue()).body.tickets).toHaveLength(2);
+      await request(app).patch(`/api/staff/tickets/${high.id}`).set('Authorization', auth).send({ status: 'resolved' }).expect(200);
+      const final = (await overdue()).body;
+      expect(final.tickets).toEqual([expect.objectContaining({ _id: normal.id, status: 'in_progress' })]);
+      expect(final.ticketDeadlines).toEqual([expect.objectContaining({ _id: normal.id })]);
+    });
+
+    it('keeps deadline counts resort-scoped and independent of ticket list filters', async () => {
+      const other = await Room.findOne({ roomNumber: '402' }).orFail();
+      const { body: { ticket } } = await reportIssue(other.id, adminToken).expect(201);
+      await ServiceRequest.collection.updateMany({}, { $set: { createdAt: new Date(0) } });
+      const query = { ticketStatus: 'overdue', ticketPriority: 'high' };
+      const overview = () => request(app).get('/api/staff/overview').query(query);
+      await overview().set('Authorization', `Bearer ${guestToken}`).expect(403);
+      await overview().query({ resortId: other.resortId.toString() }).set('Authorization', `Bearer ${staffToken}`).expect(403);
+      const { body } = await overview().set('Authorization', `Bearer ${staffToken}`).expect(200);
+      expect(body.ticketDeadlines).toHaveLength(2);
+      expect(body.ticketDeadlines).not.toContainEqual(expect.objectContaining({ _id: ticket._id }));
+      expect(body.tickets).toEqual([expect.objectContaining({ priority: 'high' })]);
+      expect(body.tickets[0]._id).not.toBe(ticket._id);
+    });
 
     it('orders recorded ticket events and distinguishes the actor from the assignee', async () => {
       const auth = `Bearer ${staffToken}`;

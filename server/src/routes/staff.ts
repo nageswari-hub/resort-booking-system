@@ -10,6 +10,7 @@ import { asyncHandler, AppError } from '../middleware/errorHandler.js';
 import { getScopedResortId, requireAuth, requireRole } from '../middleware/auth.js';
 import { validateBody } from '../middleware/validate.js';
 import { recordAudit } from '../services/audit.js';
+import { env } from '../config/env.js';
 
 const router = Router();
 const guestContactFields = 'fullName email phone';
@@ -111,7 +112,13 @@ router.get(
     if (ticketPriorityFilter && ['low', 'normal', 'high', 'urgent'].includes(ticketPriorityFilter)) {
       ticketQuery.priority = ticketPriorityFilter;
     }
-    if (ticketStatusFilter && ['open', 'in_progress', 'resolved'].includes(ticketStatusFilter)) {
+    const overdueOnly = ticketStatusFilter === 'overdue';
+    if (overdueOnly) {
+      ticketQuery.status = { $in: ['open', 'in_progress'] };
+      ticketQuery.$or = Object.entries(env.ticketHours).map(([priority, hours]) => ({
+        priority, createdAt: { $lt: new Date(now.getTime() - hours * 3600000) },
+      }));
+    } else if (ticketStatusFilter && ['open', 'in_progress', 'resolved'].includes(ticketStatusFilter)) {
       ticketQuery.status = ticketStatusFilter;
     }
 
@@ -130,13 +137,16 @@ router.get(
         .populate('roomTypeId', 'name')
         .sort({ [field]: 1, bookingCode: 1 })
         .lean();
-    const [upcomingArrivals, activeDepartures, checkIns, checkouts, pendingTickets,
+    const [upcomingArrivals, activeDepartures, checkIns, checkouts, pending,
       earlyCheckIns, lateCheckouts, specialRequests, resorts, bookings, rooms, tickets, staffUsers] = await Promise.all([
       weeklyBookings('checkIn', arrivals.status),
       weeklyBookings('checkOut', departures.status),
       Booking.countDocuments({ ...resortFilter, checkedInAt: today }),
       Booking.countDocuments({ ...resortFilter, checkedOutAt: today }),
-      ServiceRequest.countDocuments({ ...resortFilter, status: { $ne: 'resolved' } }),
+      ServiceRequest.find({ ...resortFilter, status: { $in: ['open', 'in_progress'] } })
+        .select('priority createdAt assignedTo')
+        .populate<{ assignedTo: { fullName: string } | null }>('assignedTo', 'fullName')
+        .lean(),
       Booking.find({ ...resortFilter, status: 'confirmed', earlyCheckInStatus: { $exists: true } })
         .select('bookingCode guestId roomId checkIn requestedArrivalTime earlyCheckInStatus')
         .populate('guestId', 'fullName')
@@ -178,7 +188,7 @@ router.get(
         .populate('resortId', 'name')
         .populate('assignedTo', 'fullName email')
         .sort({ createdAt: -1 })
-        .limit(60)
+        .limit(overdueOnly ? 0 : 60)
         .lean(),
       User.find({ ...staffResortFilter, role: 'staff', isActive: true })
         .select('fullName email assignedResortId')
@@ -281,7 +291,11 @@ router.get(
       upcomingArrivals,
       upcomingDepartures,
       checkoutDeadlines,
-      operations: { expectedArrivals, expectedDepartures, checkIns, checkouts, pendingTickets },
+      operations: { expectedArrivals, expectedDepartures, checkIns, checkouts, pendingTickets: pending.length },
+      ticketDeadlines: pending.filter(t => t.createdAt).map(t => ({
+        _id: t._id, priority: t.priority, assignee: t.assignedTo?.fullName,
+        due: new Date(t.createdAt.getTime() + env.ticketHours[t.priority] * 3600000),
+      })),
       resorts,
       bookings: filteredBookings,
       earlyCheckIns,
