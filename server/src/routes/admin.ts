@@ -41,6 +41,14 @@ const adminAnalyticsQuerySchema = z.object({
   days: z.enum(['7', '30', '90']).default('30'),
 });
 
+const adminUserListQuerySchema = z.object({
+  page: z.coerce.number().int().min(1).max(10000).default(1),
+  pageSize: z.enum(['10', '20']).default('10').transform(Number),
+  search: z.string().trim().max(120).default(''),
+  role: z.enum(['guest', 'staff', 'manager', 'admin']).optional(),
+  status: z.enum(['active', 'suspended']).optional(),
+});
+
 router.get(
   '/overview',
   asyncHandler(async (_req, res) => {
@@ -141,6 +149,47 @@ router.get(
       startDate: trends[0]?.date,
       endDate: trends[trends.length - 1]?.date,
       trends,
+    });
+  })
+);
+
+router.get(
+  '/users',
+  asyncHandler(async (req, res) => {
+    const { page, pageSize, search, role, status } = adminUserListQuerySchema.parse(req.query);
+    const escapedSearch = search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const userFilter = {
+      ...(search
+        ? {
+            $or: [
+              { fullName: { $regex: escapedSearch, $options: 'i' } },
+              { email: { $regex: escapedSearch, $options: 'i' } },
+            ],
+          }
+        : {}),
+      ...(role ? { role } : {}),
+      ...(status ? { isActive: status === 'active' } : {}),
+    };
+
+    const [users, totalUsers] = await Promise.all([
+      User.find(userFilter)
+        .select('-passwordHash')
+        .populate('assignedResortId', 'name')
+        .sort({ createdAt: -1, _id: -1 })
+        .skip((page - 1) * pageSize)
+        .limit(pageSize)
+        .lean(),
+      User.countDocuments(userFilter),
+    ]);
+
+    res.json({
+      users,
+      pagination: {
+        page,
+        pageSize,
+        totalUsers,
+        totalPages: Math.ceil(totalUsers / pageSize),
+      },
     });
   })
 );

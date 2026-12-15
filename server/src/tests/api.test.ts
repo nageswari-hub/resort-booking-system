@@ -305,25 +305,56 @@ describe('Resort Booking Platform API', () => {
     expect(response.body.auditLogs[0]).toHaveProperty('createdAt');
   });
 
-  it('provides real user search and filter fields only to platform admins', async () => {
+  it('paginates and filters admin users with validated parameters and admin authorization', async () => {
     const { User } = await import('../models/User.js');
-    const response = await request(app)
-      .get('/api/admin/overview')
-      .set('Authorization', `Bearer ${adminToken}`);
+    const emailPrefix = `pagination-${Date.now()}`;
+    await User.insertMany(Array.from({ length: 11 }, (_, index) => ({
+      fullName: `Pagination User ${index}`,
+      email: `${emailPrefix}-${index}@example.com`,
+      passwordHash: 'unused',
+      role: index === 0 ? 'guest' : 'manager',
+      isActive: index === 0,
+    })));
 
-    expect(response.status).toBe(200);
-    expect(response.body.users).toHaveLength(await User.countDocuments());
-    response.body.users.forEach((user: { fullName: string; email: string; role: string; isActive: boolean }) => {
-      expect(user.fullName).toBeTruthy();
-      expect(user.email).toBeTruthy();
-      expect(['guest', 'staff', 'manager', 'admin']).toContain(user.role);
-      expect(typeof user.isActive).toBe('boolean');
-    });
+    try {
+      const firstPage = await request(app)
+        .get('/api/admin/users')
+        .query({ search: emailPrefix.toUpperCase(), page: 1, pageSize: 10 })
+        .set('Authorization', `Bearer ${adminToken}`);
+      expect(firstPage.status).toBe(200);
+      expect(firstPage.body.users).toHaveLength(10);
+      expect(firstPage.body.pagination).toEqual({ page: 1, pageSize: 10, totalUsers: 11, totalPages: 2 });
 
-    const nonAdmin = await request(app)
-      .get('/api/admin/overview')
-      .set('Authorization', `Bearer ${managerToken}`);
-    expect(nonAdmin.status).toBe(403);
+      const secondPage = await request(app)
+        .get('/api/admin/users')
+        .query({ search: emailPrefix.toUpperCase(), page: 2, pageSize: 10 })
+        .set('Authorization', `Bearer ${adminToken}`);
+      expect(secondPage.status).toBe(200);
+      expect(secondPage.body.users).toHaveLength(1);
+      expect(firstPage.body.users.some((user: { _id: string }) => user._id === secondPage.body.users[0]._id)).toBe(false);
+
+      const filtered = await request(app)
+        .get('/api/admin/users')
+        .query({ search: emailPrefix, role: 'manager', status: 'suspended' })
+        .set('Authorization', `Bearer ${adminToken}`);
+      expect(filtered.status).toBe(200);
+      expect(filtered.body.pagination.totalUsers).toBe(10);
+      expect(filtered.body.users.every((user: { role: string; isActive: boolean }) => user.role === 'manager' && !user.isActive)).toBe(true);
+
+      for (const query of ['page=0', 'page=not-a-number', 'pageSize=50', 'pageSize=10&role=invalid']) {
+        const invalid = await request(app)
+          .get(`/api/admin/users?${query}`)
+          .set('Authorization', `Bearer ${adminToken}`);
+        expect(invalid.status).toBe(400);
+      }
+
+      const nonAdmin = await request(app)
+        .get('/api/admin/users')
+        .set('Authorization', `Bearer ${managerToken}`);
+      expect(nonAdmin.status).toBe(403);
+    } finally {
+      await User.deleteMany({ email: new RegExp(`^${emailPrefix}`) });
+    }
   });
 
   describe('Admin dashboard analytics', () => {
