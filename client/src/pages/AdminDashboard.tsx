@@ -15,14 +15,12 @@ import {
 } from 'lucide-react';
 import { DashboardShell } from '../components/DashboardShell';
 import { AdminLayout } from '../components/AdminLayout';
-import { AdminAnalytics } from '../components/AdminAnalytics';
 import { KpiCard } from '../components/KpiCard';
 import { StatusBadge } from '../components/StatusBadge';
 import { apiRequest } from '../lib/api';
 import { filterResortsByName } from '../lib/resortSearch.js';
 import { copyTextToClipboard } from '../lib/clipboard.js';
 import { getAdminOverviewStats, getAdminSection } from '../lib/adminOverview.js';
-import { adminUserRoles, filterAdminUsers } from '../lib/adminUserFilters.js';
 import { formatCurrencyExact, formatDateShort } from '../lib/format';
 import { AuditLogItem, Resort, UserRole } from '../types';
 
@@ -65,11 +63,9 @@ export function AdminDashboard() {
   const tab = section === 'bookings' ? 'ledger' : section;
   const [data, setData] = useState<AdminOverviewResponse | null>(null);
   const [loading, setLoading] = useState(true);
+  const [copyFeedback, setCopyFeedback] = useState<{ bookingId: string; message: string; error: boolean } | null>(null);
   const [overviewError, setOverviewError] = useState('');
   const [resortSearch, setResortSearch] = useState('');
-  const [userSearch, setUserSearch] = useState('');
-  const [userRoleFilter, setUserRoleFilter] = useState<UserRole | 'all'>('all');
-  const [userStatusFilter, setUserStatusFilter] = useState<'all' | 'active' | 'suspended'>('all');
 
   const [auditCopyFeedback, setAuditCopyFeedback] = useState<{
     eventId: string;
@@ -170,21 +166,28 @@ export function AdminDashboard() {
     await loadOverview();
   };
 
+  const handleCopyBookingReference = async (
+    event: React.MouseEvent<HTMLButtonElement>,
+    bookingId: string,
+    bookingCode: string
+  ) => {
+    event.stopPropagation();
+    try {
+      await copyTextToClipboard(bookingCode);
+      setCopyFeedback({ bookingId, message: 'Booking reference copied', error: false });
+    } catch {
+      setCopyFeedback({ bookingId, message: 'Could not copy booking reference', error: true });
+    }
+    window.setTimeout(() => setCopyFeedback(null), 2500);
+  };
+
   const filteredResorts = data
     ? filterResortsByName(data.resorts, resortSearch)
     : [];
 
   const overviewStats = data ? getAdminOverviewStats(data) : null;
-  const filteredUsers = data
-    ? filterAdminUsers(data.users, {
-        search: userSearch,
-        role: userRoleFilter,
-        status: userStatusFilter,
-      })
-    : [];
   const sectionDetails: Record<string, { title: string; subtitle: string }> = {
     overview: { title: 'Platform overview', subtitle: 'A live snapshot of users, resort approvals, bookings, and platform activity.' },
-    analytics: { title: 'Analytics & trends', subtitle: 'Daily booking, registration, and resort creation trends from platform records.' },
     users: { title: 'User management', subtitle: 'Manage platform access, roles, and resort assignments.' },
     resorts: { title: 'Resort management', subtitle: 'Review resort profiles and manage property status.' },
     bookings: { title: 'Booking management', subtitle: 'Inspect recent bookings across the portfolio.' },
@@ -232,9 +235,7 @@ export function AdminDashboard() {
         )
       }
     >
-      {section === 'analytics' ? (
-        <AdminAnalytics />
-      ) : loading && !data ? (
+      {loading && !data ? (
         <div className="h-64 animate-pulse rounded-3xl bg-stone-200/70" />
       ) : overviewError && !data ? (
         <div role="alert" className="rounded-2xl border border-red-200 bg-white p-8 text-center">
@@ -427,104 +428,59 @@ export function AdminDashboard() {
             )}
 
             {tab === 'users' && (
-              <div className="mt-6 space-y-4">
-                <div className="grid gap-3 rounded-2xl border border-stone-200 bg-white p-4 sm:grid-cols-2 xl:grid-cols-[minmax(16rem,1fr)_12rem_12rem_auto]">
-                  <input
-                    type="search"
-                    value={userSearch}
-                    onChange={(event) => setUserSearch(event.target.value)}
-                    placeholder="Search name or email"
-                    aria-label="Search users by name or email"
-                    className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5 text-sm"
-                  />
-                  <select
-                    aria-label="Filter users by role"
-                    value={userRoleFilter}
-                    onChange={(event) => setUserRoleFilter(event.target.value as UserRole | 'all')}
-                    className="rounded-xl border border-stone-300 bg-white px-3 py-2.5 text-sm"
-                  >
-                    <option value="all">All roles</option>
-                    {adminUserRoles.map((role) => (
-                      <option key={role} value={role}>{role[0].toUpperCase() + role.slice(1)}</option>
+              <div className="mt-6 overflow-x-auto rounded-3xl border border-stone-200 bg-white shadow-xs">
+                <table className="w-full text-left text-sm">
+                  <thead className="border-b border-stone-200 bg-[#FAF8F5] text-xs uppercase tracking-wider text-stone-500">
+                    <tr>
+                      <th className="px-5 py-3.5">User</th>
+                      <th className="px-5 py-3.5">Email</th>
+                      <th className="px-5 py-3.5">Role</th>
+                      <th className="px-5 py-3.5">Assigned Resort</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-stone-100">
+                    {data.users.map((u) => (
+                      <tr key={u._id}>
+                        <td className="px-5 py-3.5 font-semibold text-[#0F2926]">{u.fullName}</td>
+                        <td className="px-5 py-3.5 text-xs text-stone-600">{u.email}</td>
+                        <td className="px-5 py-3.5">
+                          <select
+                            value={u.role}
+                            onChange={(e) =>
+                              handleRoleUpdate(
+                                u._id,
+                                e.target.value as UserRole,
+                                u.assignedResortId?._id || null
+                              )
+                            }
+                            className="rounded-lg border border-stone-300 bg-[#FAF8F5] px-2.5 py-1 text-xs font-semibold capitalize"
+                          >
+                            <option value="guest">guest</option>
+                            <option value="staff">staff</option>
+                            <option value="manager">manager</option>
+                            <option value="admin">admin</option>
+                          </select>
+                        </td>
+                        <td className="px-5 py-3.5">
+                          <select
+                            value={u.assignedResortId?._id || ''}
+                            onChange={(e) =>
+                              handleRoleUpdate(u._id, u.role, e.target.value || null)
+                            }
+                            className="rounded-lg border border-stone-300 bg-white px-2.5 py-1 text-xs"
+                          >
+                            <option value="">All / Portfolio</option>
+                            {data.resorts.map((r) => (
+                              <option key={r._id} value={r._id}>
+                                {r.name}
+                              </option>
+                            ))}
+                          </select>
+                        </td>
+                      </tr>
                     ))}
-                  </select>
-                  <select
-                    aria-label="Filter users by account status"
-                    value={userStatusFilter}
-                    onChange={(event) => setUserStatusFilter(event.target.value as typeof userStatusFilter)}
-                    className="rounded-xl border border-stone-300 bg-white px-3 py-2.5 text-sm"
-                  >
-                    <option value="all">All statuses</option>
-                    <option value="active">Active</option>
-                    <option value="suspended">Suspended</option>
-                  </select>
-                  <button
-                    type="button"
-                    disabled={!userSearch && userRoleFilter === 'all' && userStatusFilter === 'all'}
-                    onClick={() => {
-                      setUserSearch('');
-                      setUserRoleFilter('all');
-                      setUserStatusFilter('all');
-                    }}
-                    className="rounded-xl border border-stone-300 px-4 py-2.5 text-sm font-semibold text-stone-700 hover:bg-stone-50 disabled:cursor-not-allowed disabled:opacity-50"
-                  >
-                    Clear filters
-                  </button>
-                </div>
-
-                <div className="overflow-x-auto rounded-3xl border border-stone-200 bg-white shadow-xs">
-                  {filteredUsers.length === 0 ? (
-                    <p role="status" className="px-5 py-12 text-center text-sm text-stone-500">
-                      {data.users.length === 0
-                        ? 'No user accounts are available.'
-                        : 'No users match these filters. Try adjusting or clearing them.'}
-                    </p>
-                  ) : (
-                    <table className="w-full text-left text-sm">
-                      <thead className="border-b border-stone-200 bg-[#FAF8F5] text-xs uppercase tracking-wider text-stone-500">
-                        <tr>
-                          <th className="px-5 py-3.5">User</th>
-                          <th className="px-5 py-3.5">Email</th>
-                          <th className="px-5 py-3.5">Role</th>
-                          <th className="px-5 py-3.5">Account Status</th>
-                          <th className="px-5 py-3.5">Assigned Resort</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-stone-100">
-                        {filteredUsers.map((u) => (
-                          <tr key={u._id}>
-                            <td className="px-5 py-3.5 font-semibold text-[#0F2926]">{u.fullName}</td>
-                            <td className="px-5 py-3.5 text-xs text-stone-600">{u.email}</td>
-                            <td className="px-5 py-3.5">
-                              <select
-                                value={u.role}
-                                onChange={(e) => handleRoleUpdate(u._id, e.target.value as UserRole, u.assignedResortId?._id || null)}
-                                className="rounded-lg border border-stone-300 bg-[#FAF8F5] px-2.5 py-1 text-xs font-semibold capitalize"
-                              >
-                                {adminUserRoles.map((role) => <option key={role} value={role}>{role}</option>)}
-                              </select>
-                            </td>
-                            <td className="px-5 py-3.5">
-                              <span className={`inline-flex rounded-full px-2.5 py-1 text-[11px] font-semibold ${u.isActive ? 'bg-emerald-50 text-emerald-800' : 'bg-red-50 text-red-800'}`}>
-                                {u.isActive ? 'Active' : 'Suspended'}
-                              </span>
-                            </td>
-                            <td className="px-5 py-3.5">
-                              <select
-                                value={u.assignedResortId?._id || ''}
-                                onChange={(e) => handleRoleUpdate(u._id, u.role, e.target.value || null)}
-                                className="rounded-lg border border-stone-300 bg-white px-2.5 py-1 text-xs"
-                              >
-                                <option value="">All / Portfolio</option>
-                                {data.resorts.map((r) => <option key={r._id} value={r._id}>{r.name}</option>)}
-                              </select>
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  )}
-                </div>
+                  </tbody>
+                </table>
               </div>
             )}
 
@@ -545,7 +501,30 @@ export function AdminDashboard() {
                     {data.recentBookings.map((b) => (
                       <tr key={b._id}>
                         <td className="px-5 py-3.5 font-mono text-xs font-bold text-[#9E7840]">
-                          {b.bookingCode}
+                          <span className="inline-flex items-center gap-1.5">
+                            {b.bookingCode}
+                            <button
+                              type="button"
+                              aria-label={`Copy booking reference ${b.bookingCode}`}
+                              title="Copy booking reference"
+                              onClick={(event) => handleCopyBookingReference(event, b._id, b.bookingCode)}
+                              className="rounded p-1 text-stone-500 transition-colors hover:bg-stone-100 hover:text-[#0F2926]"
+                            >
+                              {copyFeedback?.bookingId === b._id && !copyFeedback.error ? (
+                                <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                              ) : (
+                                <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                              )}
+                            </button>
+                            {copyFeedback?.bookingId === b._id && (
+                              <span
+                                role={copyFeedback.error ? 'alert' : 'status'}
+                                className={`font-sans text-[11px] font-medium ${copyFeedback.error ? 'text-red-700' : 'text-emerald-700'}`}
+                              >
+                                {copyFeedback.message}
+                              </span>
+                            )}
+                          </span>
                         </td>
                         <td className="px-5 py-3.5 text-xs font-semibold text-[#0F2926]">
                           {b.resortId?.name}
