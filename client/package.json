@@ -1,4 +1,4 @@
-Here is the full resolved `client/package.json` (keeping all 12 test files from `main` plus `src/lib/adminUserResultCount.test.js` from `feat/admin-resort-onboarding-checklist`, with no duplicates). Replace the entire file (`Ctrl+A` then `Ctrl+V`):
+Here is the full resolved `client/package.json` combining all 13 test files from `main` plus `src/lib/resortLocationLabel.test.js` from `feat/admin-resort-location-label` (14 total, no duplicates). Replace the entire file (`Ctrl+A` then `Ctrl+V`):
 
 ```json
 {
@@ -8,7 +8,7 @@ Here is the full resolved `client/package.json` (keeping all 12 test files from 
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "test": "node --test src/lib/resortSearch.test.js src/lib/resortComparison.test.js src/lib/clipboard.test.js src/lib/adminOverview.test.js src/lib/adminUserStatus.test.js src/lib/adminUserFilters.test.js src/lib/adminBookingFilters.test.js src/lib/accountCreatedAt.test.js src/lib/adminUsersCsv.test.js src/lib/adminUserResultCount.test.js src/lib/resortProfileCompleteness.test.js src/lib/adminResortStatusSummary.test.js src/lib/adminResortSort.test.js",
+    "test": "node --test src/lib/resortSearch.test.js src/lib/resortComparison.test.js src/lib/clipboard.test.js src/lib/adminOverview.test.js src/lib/adminUserStatus.test.js src/lib/adminUserFilters.test.js src/lib/adminBookingFilters.test.js src/lib/accountCreatedAt.test.js src/lib/adminUsersCsv.test.js src/lib/adminUserResultCount.test.js src/lib/resortProfileCompleteness.test.js src/lib/adminResortStatusSummary.test.js src/lib/adminResortSort.test.js src/lib/resortLocationLabel.test.js",
     "build": "tsc -b && vite build",
     "preview": "vite preview"
   },

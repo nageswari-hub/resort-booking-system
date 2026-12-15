@@ -1,4 +1,6 @@
+Here is the full resolved `AdminDashboard.tsx` combining `feat/admin-resort-location-label` and `main` (keeping `MapPin` + `formatResortLocation` alongside `main`'s resort search, sort, status summary, and profile completeness helpers, and dropping the unused `Plus` import so `tsc -b` passes cleanly). Replace the entire file (`Ctrl+A` then `Ctrl+V`):
 
+```tsx
 import { useEffect, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import {
@@ -9,6 +11,7 @@ import {
   Copy,
   Database,
   Download,
+  MapPin,
   ScrollText,
   ShieldCheck,
   Users,
@@ -20,6 +23,7 @@ import { KpiCard } from '../components/KpiCard';
 import { StatusBadge } from '../components/StatusBadge';
 import { apiRequest } from '../lib/api';
 import { filterResortsByName, shouldClearResortSearchOnEscape } from '../lib/resortSearch.js';
+import { formatResortLocation } from '../lib/resortLocationLabel.js';
 import { sortResortsByName, type ResortNameSortDirection } from '../lib/adminResortSort.js';
 import { getAdminResortStatusSummary } from '../lib/adminResortStatusSummary.js';
 import { getResortProfileCompleteness } from '../lib/resortProfileCompleteness.js';
@@ -497,8 +501,9 @@ export function AdminDashboard() {
                                 {completeness.percentage}% Complete
                               </span>
                             </div>
-                            <p className="text-xs text-stone-500">
-                              {r.location}, {r.country}
+                            <p className="inline-flex items-center gap-1 text-xs text-stone-500">
+                              <MapPin aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+                              {formatResortLocation(r.location, r.country)}
                             </p>
                           </div>
                         </div>
@@ -971,4 +976,4 @@ export function AdminDashboard() {
     </AdminLayout>
   );
 }
-
+```
