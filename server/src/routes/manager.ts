@@ -1147,4 +1147,124 @@ router.get(
   })
 );
 
+router.get(
+  '/pricing-conflicts',
+  asyncHandler(async (req, res) => {
+    const requestedResortId = req.query.resortId as string | undefined;
+    if (
+      req.user?.role !== 'admin' &&
+      requestedResortId &&
+      req.user?.assignedResortId &&
+      requestedResortId !== req.user.assignedResortId
+    ) {
+      throw new AppError(403, 'You can only analyze pricing conflicts for your assigned resort');
+    }
+    const resortId = getScopedResortId(req, requestedResortId);
+    const filter: Record<string, unknown> = {};
+    if (resortId) filter.resortId = resortId;
+
+    const statusFilter = (req.query.status as string | undefined) || 'all';
+    const roomTypeFilter = req.query.roomTypeId as string | undefined;
+    const startStr = req.query.startDate as string | undefined;
+    const endStr = req.query.endDate as string | undefined;
+
+    if (startStr && endStr) {
+      const s = new Date(`${startStr}T00:00:00.000Z`);
+      const e = new Date(`${endStr}T00:00:00.000Z`);
+      if (Number.isNaN(s.getTime()) || Number.isNaN(e.getTime()) || s > e) {
+        throw new AppError(400, 'Invalid date range.');
+      }
+      filter.startDate = { $lte: e };
+      filter.endDate = { $gte: s };
+    }
+
+    const rules = await PricingRule.find(filter)
+      .populate('roomTypeId', 'name')
+      .sort({ startDate: 1 })
+      .lean();
+
+    const now = new Date();
+    const filteredRules = rules.filter((r) => {
+      if (roomTypeFilter && r.roomTypeId) {
+        const rtId = typeof r.roomTypeId === 'object' && '_id' in r.roomTypeId
+          ? String(r.roomTypeId._id)
+          : String(r.roomTypeId);
+        if (rtId !== roomTypeFilter) return false;
+      }
+      if (statusFilter === 'active') return r.active && new Date(r.endDate) >= now;
+      if (statusFilter === 'paused') return !r.active;
+      if (statusFilter === 'expired') return new Date(r.endDate) < now;
+      return true;
+    });
+
+    const conflicts: Array<{
+      ruleA: { id: string; title: string; scope: string; startDate: string; endDate: string; active: boolean; multiplier: number; fixedAdjustment: number };
+      ruleB: { id: string; title: string; scope: string; startDate: string; endDate: string; active: boolean; multiplier: number; fixedAdjustment: number };
+      severity: 'high' | 'medium' | 'low';
+      reason: string;
+      precedenceNote: string;
+    }> = [];
+
+    for (let i = 0; i < filteredRules.length; i++) {
+      for (let j = i + 1; j < filteredRules.length; j++) {
+        const a = filteredRules[i];
+        const b = filteredRules[j];
+        const aStart = new Date(a.startDate);
+        const aEnd = new Date(a.endDate);
+        const bStart = new Date(b.startDate);
+        const bEnd = new Date(b.endDate);
+
+        if (aStart > bEnd || bStart > aEnd) continue;
+
+        const aRt = a.roomTypeId ? String((a.roomTypeId as { _id?: unknown })._id ?? a.roomTypeId) : null;
+        const bRt = b.roomTypeId ? String((b.roomTypeId as { _id?: unknown })._id ?? b.roomTypeId) : null;
+        if (aRt && bRt && aRt !== bRt) continue;
+
+        const bothExpired = aEnd < now && bEnd < now;
+        const bothActive = a.active && b.active && !bothExpired;
+        const severity: 'high' | 'medium' | 'low' = bothActive
+          ? 'high'
+          : bothExpired
+          ? 'low'
+          : 'medium';
+
+        const overlapStart = new Date(Math.max(aStart.getTime(), bStart.getTime())).toISOString().slice(0, 10);
+        const overlapEnd = new Date(Math.min(aEnd.getTime(), bEnd.getTime())).toISOString().slice(0, 10);
+        const scopeDesc = !aRt || !bRt ? 'resort-wide vs. category scope' : 'same room category';
+
+        conflicts.push({
+          ruleA: {
+            id: a._id.toString(),
+            title: a.title,
+            scope: aRt ? ((a.roomTypeId as { name?: string })?.name || 'Category') : 'All Categories',
+            startDate: aStart.toISOString().slice(0, 10),
+            endDate: aEnd.toISOString().slice(0, 10),
+            active: a.active,
+            multiplier: a.multiplier,
+            fixedAdjustment: a.fixedAdjustment,
+          },
+          ruleB: {
+            id: b._id.toString(),
+            title: b.title,
+            scope: bRt ? ((b.roomTypeId as { name?: string })?.name || 'Category') : 'All Categories',
+            startDate: bStart.toISOString().slice(0, 10),
+            endDate: bEnd.toISOString().slice(0, 10),
+            active: b.active,
+            multiplier: b.multiplier,
+            fixedAdjustment: b.fixedAdjustment,
+          },
+          severity,
+          reason: `Overlapping dates (${overlapStart} to ${overlapEnd}) on ${scopeDesc}.`,
+          precedenceNote: 'Active rules matching the stay date and room type apply in rule order.',
+        });
+      }
+    }
+
+    res.json({
+      totalRulesAnalyzed: filteredRules.length,
+      conflicts,
+    });
+  })
+);
+
 export default router;
