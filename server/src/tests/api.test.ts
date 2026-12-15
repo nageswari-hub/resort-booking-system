@@ -1529,6 +1529,47 @@ describe('Resort Booking Platform API', () => {
     });
   });
 
+  describe('Shift handover notes', () => {
+    const path = '/api/staff/handover-notes';
+    const payload = { category: 'pending_task', note: '  Check laundry delivery  ' };
+    const post = (token = staffToken) => request(app).post(path).set('Authorization', `Bearer ${token}`);
+    const get = (token = staffToken) => request(app).get(path).set('Authorization', `Bearer ${token}`);
+
+    it('persists the authenticated author and server timestamp and returns newest first', async () => {
+      const staff = await mongoose.model('User').findOne({ email: 'staff@aurelia.com' }).orFail();
+      const first = (await post().send(payload).expect(201)).body.note;
+      expect(first).toMatchObject({
+        authorId: staff.id, authorName: staff.fullName, resortId: staff.assignedResortId.toString(),
+        note: 'Check laundry delivery', category: 'pending_task',
+      });
+      expect(Date.parse(first.createdAt)).toBeGreaterThan(0);
+      const second = (await post().send({ category: 'guest_request', note: 'Deliver extra pillows.' }).expect(201)).body.note;
+      const { body } = await get().expect(200);
+      expect(body.notes.slice(0, 2)).toEqual([
+        expect.objectContaining({ _id: second._id, category: 'guest_request' }),
+        expect.objectContaining({ _id: first._id, authorName: staff.fullName, createdAt: first.createdAt }),
+      ]);
+    });
+
+    it('isolates resort notes and rejects unauthorized reads and writes', async () => {
+      const resort = await Resort.findOne({ slug: 'alpenhaus-solitude-sanctuary' }).orFail();
+      const scope = { resortId: resort.id };
+      const other = await post(adminToken).query(scope).send({ category: 'operational_issue', note: 'Elevator inspection' }).expect(201);
+      await get().query(scope).expect(403);
+      await post().query(scope).send(payload).expect(403);
+      await get(guestToken).expect(403);
+      await post(guestToken).send(payload).expect(403);
+      await request(app).get(path).expect(401);
+      expect((await get().expect(200)).body.notes).not.toContainEqual(expect.objectContaining({ _id: other.body.note._id }));
+    });
+
+    it('rejects blank notes, invalid categories and forged authors or timestamps', async () => {
+      for (const fields of [{ note: '  ' }, { category: 'invalid' }, { authorName: 'Other' }, { createdAt: new Date() }]) {
+        await post().send({ ...payload, ...fields }).expect(400);
+      }
+    });
+  });
+
   describe('Staff Dashboard Ticket Assignment & Priority', () => {
     beforeEach(async () => {
       // Reset service requests to seed state before each test
