@@ -21,6 +21,7 @@ import { apiRequest } from '../lib/api';
 import { filterResortsByName } from '../lib/resortSearch.js';
 import { copyTextToClipboard } from '../lib/clipboard.js';
 import { getAdminOverviewStats, getAdminSection } from '../lib/adminOverview.js';
+import { getAdminUserStatus } from '../lib/adminUserStatus.js';
 import { formatCurrencyExact, formatDateShort } from '../lib/format';
 import { AuditLogItem, Resort, UserRole } from '../types';
 
@@ -31,7 +32,7 @@ interface AdminOverviewResponse {
     fullName: string;
     email: string;
     role: UserRole;
-    isActive: boolean;
+    isActive?: boolean;
     assignedResortId?: { _id: string; name: string } | null;
   }>;
   recentBookings: Array<{
@@ -450,6 +451,7 @@ export function AdminDashboard() {
                       <th className="px-5 py-3.5">User</th>
                       <th className="px-5 py-3.5">Email</th>
                       <th className="px-5 py-3.5">Role</th>
+                      <th className="px-5 py-3.5">Account Status</th>
                       <th className="px-5 py-3.5">Assigned Resort</th>
                     </tr>
                   </thead>
@@ -501,6 +503,9 @@ export function AdminDashboard() {
                             <option value="manager">manager</option>
                             <option value="admin">admin</option>
                           </select>
+                        </td>
+                        <td className="px-5 py-3.5">
+                          <StatusBadge status={getAdminUserStatus(u.isActive)} />
                         </td>
                         <td className="px-5 py-3.5">
                           <select

@@ -12,6 +12,7 @@ const STATUS_STYLES: Record<string, string> = {
   in_progress: 'bg-sky-50 text-sky-800 border-sky-200',
   resolved: 'bg-emerald-50 text-emerald-800 border-emerald-200',
   active: 'bg-emerald-50 text-emerald-800 border-emerald-200',
+  suspended: 'bg-rose-50 text-rose-800 border-rose-200',
   archived: 'bg-stone-100 text-stone-600 border-stone-200',
   high: 'bg-orange-50 text-orange-800 border-orange-200',
   urgent: 'bg-rose-100 text-rose-800 border-rose-200',
