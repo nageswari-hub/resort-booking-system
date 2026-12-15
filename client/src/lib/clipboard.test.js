@@ -52,6 +52,18 @@ describe('copyTextToClipboard', () => {
     assert.equal(copied, '65a1c4f03931a62e8a204b17');
   });
 
+  it('copies the exact resort name', async () => {
+    let copied = '';
+
+    await copyTextToClipboard('Aurelia Coral Cove', {
+      writeText: async (value) => {
+        copied = value;
+      },
+    });
+
+    assert.equal(copied, 'Aurelia Coral Cove');
+  });
+
   it('propagates clipboard failures for the UI to handle', async () => {
     const failure = new Error('Clipboard unavailable');
 

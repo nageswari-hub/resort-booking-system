@@ -78,6 +78,7 @@ export function AdminDashboard() {
   const [data, setData] = useState<AdminOverviewResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [copyFeedback, setCopyFeedback] = useState<{ bookingId: string; message: string; error: boolean } | null>(null);
+  const [resortNameCopyFeedback, setResortNameCopyFeedback] = useState<{ resortId: string; message: string; error: boolean } | null>(null);
   const [userEmailCopyFeedback, setUserEmailCopyFeedback] = useState<{ userId: string; message: string; error: boolean } | null>(null);
   const [userIdCopyFeedback, setUserIdCopyFeedback] = useState<{ userId: string; message: string; error: boolean } | null>(null);
   const [overviewError, setOverviewError] = useState('');
@@ -234,6 +235,21 @@ export function AdminDashboard() {
       setCopyFeedback({ bookingId, message: 'Could not copy booking reference', error: true });
     }
     window.setTimeout(() => setCopyFeedback(null), 2500);
+  };
+
+  const handleCopyResortName = async (
+    event: React.MouseEvent<HTMLButtonElement>,
+    resortId: string,
+    resortName: string
+  ) => {
+    event.stopPropagation();
+    try {
+      await copyTextToClipboard(resortName);
+      setResortNameCopyFeedback({ resortId, message: 'Copied', error: false });
+    } catch {
+      setResortNameCopyFeedback({ resortId, message: 'Could not copy resort name', error: true });
+    }
+    window.setTimeout(() => setResortNameCopyFeedback(null), 2500);
   };
 
   const handleCopyUserEmail = async (
@@ -474,6 +490,23 @@ export function AdminDashboard() {
                               <h3 className="font-serif-display text-lg font-bold text-[#0F2926]">
                                 {r.name}
                               </h3>
+                              <button
+                                type="button"
+                                aria-label={`Copy resort name ${r.name}`}
+                                title="Copy resort name"
+                                onClick={(event) => handleCopyResortName(event, r._id, r.name)}
+                                className="rounded-full p-1.5 text-stone-500 hover:bg-stone-100 hover:text-[#0F2926]"
+                              >
+                                <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                              </button>
+                              {resortNameCopyFeedback?.resortId === r._id && (
+                                <span
+                                  role={resortNameCopyFeedback.error ? 'alert' : 'status'}
+                                  className={resortNameCopyFeedback.error ? 'text-xs text-red-700' : 'text-xs text-emerald-700'}
+                                >
+                                  {resortNameCopyFeedback.message}
+                                </span>
+                              )}
                               <StatusBadge status={r.status} />
                               <span
                                 role="status"
