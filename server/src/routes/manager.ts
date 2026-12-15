@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { Resort } from '../models/Resort.js';
 import { RoomType } from '../models/RoomType.js';
 import { Room } from '../models/Room.js';
+import { Booking } from '../models/Booking.js';
 import { PricingRule } from '../models/PricingRule.js';
 import { asyncHandler, AppError } from '../middleware/errorHandler.js';
 import { getScopedResortId, requireAuth, requireRole } from '../middleware/auth.js';
@@ -348,6 +349,99 @@ router.post(
       details: `Added unit ${room.roomNumber}`,
     });
     res.status(201).json({ room });
+  })
+);
+
+const updateRoomSchema = z.object({
+  roomNumber: z.string().trim().min(1).max(20).optional(),
+  floor: z.number().int().min(1).max(50).optional(),
+  roomTypeId: z.string().min(1).optional(),
+  housekeepingStatus: z
+    .enum(['available', 'occupied', 'dirty', 'cleaning', 'maintenance'])
+    .optional(),
+  isActive: z.boolean().optional(),
+  notes: z.string().trim().max(300).optional(),
+});
+
+router.patch(
+  '/rooms/:id',
+  validateBody(updateRoomSchema),
+  asyncHandler(async (req, res) => {
+    const existing = await Room.findById(req.params.id);
+    if (!existing) throw new AppError(404, 'Room not found.');
+
+    const isAdmin = req.user?.role === 'admin';
+    if (!isAdmin) {
+      if (!req.user?.assignedResortId || existing.resortId.toString() !== req.user.assignedResortId) {
+        throw new AppError(403, 'You can only edit rooms in your assigned resort');
+      }
+    }
+
+    if (req.body.roomTypeId) {
+      const roomType = await RoomType.findOne({
+        _id: req.body.roomTypeId,
+        resortId: existing.resortId,
+      })
+        .select('_id')
+        .lean();
+      if (!roomType) {
+        throw new AppError(400, 'Selected room category does not belong to this resort');
+      }
+    }
+
+    if (req.body.roomNumber) {
+      const escapedNum = req.body.roomNumber.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const duplicate = await Room.findOne({
+        _id: { $ne: existing._id },
+        resortId: existing.resortId,
+        roomNumber: { $regex: new RegExp(`^${escapedNum}$`, 'i') },
+      })
+        .select('_id')
+        .lean();
+      if (duplicate) {
+        throw new AppError(409, `Room number "${req.body.roomNumber}" already exists in this resort`);
+      }
+    }
+
+    const changingCategory =
+      req.body.roomTypeId && req.body.roomTypeId !== existing.roomTypeId.toString();
+    const deactivating = req.body.isActive === false;
+    const settingMaintenance = req.body.housekeepingStatus === 'maintenance';
+
+    if (changingCategory || deactivating || settingMaintenance) {
+      const conflictingBooking = await Booking.findOne({
+        assignedRoomId: existing._id,
+        $or: [
+          { status: 'checked_in' },
+          { status: 'confirmed', checkOut: { $gte: new Date() } },
+        ],
+      })
+        .select('_id bookingCode status')
+        .lean();
+
+      if (conflictingBooking) {
+        throw new AppError(
+          409,
+          `Cannot change category or deactivate room while booking ${conflictingBooking.bookingCode} is active or upcoming`
+        );
+      }
+    }
+
+    const room = await Room.findByIdAndUpdate(req.params.id, req.body, {
+      new: true,
+      runValidators: true,
+    });
+    if (!room) throw new AppError(404, 'Room not found.');
+
+    await recordAudit({
+      req,
+      action: 'ROOM_UPDATED',
+      entityType: 'Room',
+      entityId: room._id.toString(),
+      details: `Updated Room ${room.roomNumber} (Floor ${room.floor})`,
+    });
+
+    res.json({ room });
   })
 );
 
