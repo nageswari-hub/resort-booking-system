@@ -1,7 +1,7 @@
-Here is the full resolved `AdminDashboard.tsx` combining `feat/admin-resort-location-label` and `main` (keeping `MapPin` + `formatResortLocation` alongside `main`'s resort search, sort, status summary, and profile completeness helpers, and dropping the unused `Plus` import so `tsc -b` passes cleanly). Replace the entire file (`Ctrl+A` then `Ctrl+V`):
+Resolved `AdminDashboard.tsx` (`feat/admin-resort-search-shortcut` + `main` combined, and removed the stray prose/fence lines at the top):
 
 ```tsx
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import {
   Activity,
@@ -23,6 +23,7 @@ import { KpiCard } from '../components/KpiCard';
 import { StatusBadge } from '../components/StatusBadge';
 import { apiRequest } from '../lib/api';
 import { filterResortsByName, shouldClearResortSearchOnEscape } from '../lib/resortSearch.js';
+import { shouldFocusResortSearch } from '../lib/resortSearchShortcut.js';
 import { formatResortLocation } from '../lib/resortLocationLabel.js';
 import { sortResortsByName, type ResortNameSortDirection } from '../lib/adminResortSort.js';
 import { getAdminResortStatusSummary } from '../lib/adminResortStatusSummary.js';
@@ -88,6 +89,7 @@ export function AdminDashboard() {
   const [userIdCopyFeedback, setUserIdCopyFeedback] = useState<{ userId: string; message: string; error: boolean } | null>(null);
   const [overviewError, setOverviewError] = useState('');
   const [resortSearch, setResortSearch] = useState('');
+  const resortSearchInputRef = useRef<HTMLInputElement>(null);
   const [resortNameSort, setResortNameSort] = useState<ResortNameSortDirection>('asc');
   const [userSearch, setUserSearch] = useState('');
   const [userRoleFilter, setUserRoleFilter] = useState<UserRole | 'all'>('all');
@@ -135,6 +137,19 @@ export function AdminDashboard() {
 
   useEffect(() => {
     loadOverview().catch(() => undefined);
+  }, []);
+
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (!resortSearchInputRef.current) return;
+      const dialogOpen = document.querySelector('[role="dialog"], [aria-modal="true"], dialog[open]') !== null;
+      if (!shouldFocusResortSearch(event, dialogOpen)) return;
+      event.preventDefault();
+      resortSearchInputRef.current.focus();
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
   }, []);
 
   useEffect(() => {
@@ -423,6 +438,7 @@ export function AdminDashboard() {
                   </div>
                   <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_auto]">
                     <input
+                      ref={resortSearchInputRef}
                       type="search"
                       value={resortSearch}
                       maxLength={100}
