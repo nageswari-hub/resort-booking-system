@@ -28,7 +28,7 @@ import {
 import { DashboardShell } from '../components/DashboardShell';
 import { useAuth } from '../context/AuthContext';
 import { staffGreeting } from '../lib/staffGreeting';
-import { overdueCheckouts, type CheckoutDeadline } from '../lib/overdueCheckouts';
+import { overdueCheckouts, overdueItems, type CheckoutDeadline } from '../lib/overdueCheckouts';
 import { KpiCard } from '../components/KpiCard';
 import { StatusBadge } from '../components/StatusBadge';
 import { apiRequest } from '../lib/api';
@@ -58,6 +58,7 @@ interface GuestRequest {
 
 interface StaffOverview {
   checkoutDeadlines: CheckoutDeadline[];
+  ticketDeadlines: Array<Pick<ServiceRequestItem, '_id' | 'priority'> & { due: string; assignee?: string }>;
   lateCheckouts: Array<Pick<GuestRequest, '_id' | 'guestId' | 'bookingCode'> & {
     checkOut: string;
     requestedCheckoutTime: string;
@@ -369,9 +370,15 @@ export function StaffDashboard() {
   const hasActiveRoomFilters = filters.roomStatus || filters.roomFloor || filters.roomType || filters.roomGuests;
 
   const operationsDay = now.toISOString().slice(0, 10);
+  const ticketFilters = useRef<HTMLDivElement>(null);
+  const overdueTickets = overdueItems(data?.ticketDeadlines ?? [], now);
+  const ticketDelays = new Map(overdueTickets.map(ticket => [ticket._id, ticket.duration]));
   useEffect(() => {
     loadOverview();
   }, [operationsDay]);
+  useEffect(() => {
+    if (filters.ticketStatus === 'overdue' && !loading) loadOverview();
+  }, [now.getTime()]);
 
   const handleCheckIn = (booking: Booking) => {
     setPendingCheckIn(booking);
@@ -549,6 +556,30 @@ export function StaffDashboard() {
                 <span>Room {stay.roomNumber || 'unassigned'}</span>
                 <span>Due {formatDateShort(stay.due)} at {stay.due.slice(11, 16)} UTC</span>
                 <strong className="sm:ml-auto">{stay.duration} overdue</strong>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+      {overdueTickets.length > 0 && (
+        <section aria-label="Overdue service tickets" className="mb-5 rounded-2xl border border-rose-200 bg-rose-50 px-5 py-4 text-rose-900">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="flex items-center gap-2 font-semibold">
+              <AlertCircle className="h-5 w-5" /> Overdue service tickets ({overdueTickets.length})
+            </h2>
+            <button className="cursor-pointer text-sm font-semibold underline" onClick={() => {
+              setTab('tickets');
+              updateFilters({ ticketStatus: 'overdue', ticketPriority: '', ticketAssignee: '' });
+              requestAnimationFrame(() => ticketFilters.current?.scrollIntoView({ block: 'center' }));
+            }}>View overdue tickets</button>
+          </div>
+          <ul className="mt-2 max-h-48 divide-y divide-rose-200 overflow-y-auto">
+            {overdueTickets.map(ticket => (
+              <li key={ticket._id} className="flex flex-wrap items-center gap-x-4 gap-y-1 py-2 text-sm">
+                <span className="font-mono text-xs">#{ticket._id}</span>
+                <StatusBadge status={ticket.priority} />
+                <span>{ticket.assignee || 'Unassigned'}</span>
+                <strong className="sm:ml-auto">{ticket.duration} overdue</strong>
               </li>
             ))}
           </ul>
@@ -746,7 +777,7 @@ export function StaffDashboard() {
 
       {/* Ticket Filters - only show on tickets tab */}
       {tab === 'tickets' && data && (
-        <div className="mt-4 flex flex-col sm:flex-row gap-3 items-start sm:items-center">
+        <div ref={ticketFilters} className="mt-4 flex flex-col sm:flex-row gap-3 items-start sm:items-center">
           {/* Assignee Filter */}
           <div className="relative w-full sm:w-48">
             <UserPlus className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-stone-400" />
@@ -793,6 +824,7 @@ export function StaffDashboard() {
           {/* Status Filter */}
           <div className="relative w-full sm:w-40">
             <select
+              aria-label="Ticket status"
               value={filters.ticketStatus}
               onChange={(e) => handleFilterChange('ticketStatus', e.target.value)}
               className="w-full appearance-none pl-3 pr-8 py-2 text-sm border border-stone-300 rounded-full bg-white text-[#0F2926] focus:outline-none focus:ring-2 focus:ring-[#9E7840] focus:border-transparent cursor-pointer"
@@ -800,6 +832,7 @@ export function StaffDashboard() {
               <option value="">All Statuses</option>
               <option value="open">Open</option>
               <option value="in_progress">In Progress</option>
+              <option value="overdue">Overdue ({overdueTickets.length})</option>
               <option value="resolved">Resolved</option>
             </select>
             <span className="absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none text-stone-400">
@@ -1079,12 +1112,19 @@ export function StaffDashboard() {
         </div>
       ) : (
         <div className="mt-6 grid gap-4 md:grid-cols-2">
+          {!loading && !tickets.length && <p className="text-sm text-stone-600">No tickets match these filters.</p>}
           {tickets.map((t) => (
             <div
               key={t._id}
-              className="flex flex-col justify-between rounded-2xl border border-stone-200 bg-white p-5 shadow-xs"
+              className={`flex flex-col justify-between rounded-2xl border bg-white p-5 shadow-xs ${ticketDelays.has(t._id) ? 'border-rose-400 ring-1 ring-rose-200' : 'border-stone-200'}`}
             >
               <div>
+                {ticketDelays.has(t._id) && (
+                  <div className="mb-3 flex flex-wrap items-center justify-between gap-1 text-xs text-rose-800">
+                    <span className="font-mono">#{t._id}</span>
+                    <strong>{ticketDelays.get(t._id)} overdue</strong>
+                  </div>
+                )}
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
                     <span className="text-xs font-bold uppercase tracking-wider text-[#9E7840]">
