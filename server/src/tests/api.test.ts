@@ -503,25 +503,25 @@ describe('Resort Booking Platform API', () => {
       const maldivesResort = resorts.find((r) => r.slug === 'aurelia-coral-cove');
       const zermattResort = resorts.find((r) => r.slug === 'alpenhaus-solitude-sanctuary');
       const amalfiResort = resorts.find((r) => r.slug === 'vela-vista-cliffside');
-      
+
       const roomTypes = await mongoose.model('RoomType').find({}).lean();
       const malVilla = roomTypes.find((rt) => rt.name === 'Lagoon Overwater Villa');
       const malCabana = roomTypes.find((rt) => rt.name === 'Beachfront Horizon Cabana');
       const zerSuite = roomTypes.find((rt) => rt.name === 'Matterhorn Panorama Suite');
       const amaSuite = roomTypes.find((rt) => rt.name === 'Tyrrhenian Terrace Suite');
-      
+
       const rooms = await Room.find({}).lean();
       const malVilla101 = rooms.find((r) => r.roomNumber === '101');
       const malCabana201 = rooms.find((r) => r.roomNumber === '201');
       const zerSuite401 = rooms.find((r) => r.roomNumber === '401');
       const amaSuite601 = rooms.find((r) => r.roomNumber === '601');
-      
+
       const users = await mongoose.model('User').find({}).lean();
       const guestUser = users.find((u) => u.email === 'guest@aurelia.com');
-      
+
       const now = new Date();
       const addDays = (base: Date, days: number) => new Date(Date.UTC(base.getUTCFullYear(), base.getUTCMonth(), base.getUTCDate() + days, 12, 0, 0));
-      
+
       await Booking.insertMany([
         {
           bookingCode: 'AUR-90421A',
@@ -1461,7 +1461,7 @@ describe('Resort Booking Platform API', () => {
       const maldivesResort = await Resort.findOne({ slug: 'aurelia-coral-cove' });
       const zermattResort = await Resort.findOne({ slug: 'alpenhaus-solitude-sanctuary' });
       const amalfiResort = await Resort.findOne({ slug: 'vela-vista-cliffside' });
-      
+
       const roomTypes = await mongoose.model('RoomType').find({}).lean();
       const malVilla = roomTypes.find((rt) => rt.name === 'Lagoon Overwater Villa');
       const malCabana = roomTypes.find((rt) => rt.name === 'Beachfront Horizon Cabana');
@@ -1470,7 +1470,7 @@ describe('Resort Booking Platform API', () => {
       const zerVilla = roomTypes.find((rt) => rt.name === 'Timber & Stone Chalet Villa');
       const amaSuite = roomTypes.find((rt) => rt.name === 'Tyrrhenian Terrace Suite');
       const amaPent = roomTypes.find((rt) => rt.name === 'Cliffside Belvedere Penthouse');
-      
+
       await Room.insertMany([
         { resortId: maldivesResort._id, roomTypeId: malVilla._id, roomNumber: '101', floor: 1, housekeepingStatus: 'occupied' },
         { resortId: maldivesResort._id, roomTypeId: malVilla._id, roomNumber: '102', floor: 1, housekeepingStatus: 'available' },

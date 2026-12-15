@@ -9,6 +9,7 @@ import {
   Copy,
   Database,
   Plus,
+  RefreshCw,
   ScrollText,
   ShieldCheck,
   Users,
@@ -70,6 +71,7 @@ export function AdminDashboard() {
   const tab = section === 'bookings' ? 'ledger' : section;
   const [data, setData] = useState<AdminOverviewResponse | null>(null);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [copyFeedback, setCopyFeedback] = useState<{ bookingId: string; message: string; error: boolean } | null>(null);
   const [userIdCopyFeedback, setUserIdCopyFeedback] = useState<{ userId: string; message: string; error: boolean } | null>(null);
   const [overviewError, setOverviewError] = useState('');
@@ -128,9 +130,26 @@ export function AdminDashboard() {
     loadOverview().catch(() => undefined);
   }, []);
 
+  const handleRefresh = async () => {
+    if (refreshing || loading) return;
+
+    setRefreshing(true);
+
+    try {
+      await loadOverview();
+    } catch {
+      // Preserve the last successful dashboard data.
+      // loadOverview already sets the error message.
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
   useEffect(() => {
     if (section !== 'users') return;
+
     let cancelled = false;
+
     const query = buildAdminUserQuery({
       page: userPage,
       pageSize: 10,
@@ -138,23 +157,43 @@ export function AdminDashboard() {
       role: userRoleFilter,
       status: userStatusFilter,
     });
+
     setUserPageLoading(true);
     setUserPageError('');
+
     apiRequest<AdminUsersResponse>(`/admin/users?${query}`)
       .then((response) => {
-        if (!cancelled) setUserPageData(response);
+        if (!cancelled) {
+          setUserPageData(response);
+        }
       })
       .catch((error) => {
         if (!cancelled) {
           setUserPageData(null);
-          setUserPageError(error instanceof Error ? error.message : 'Unable to load users.');
+          setUserPageError(
+            error instanceof Error
+              ? error.message
+              : 'Unable to load users.'
+          );
         }
       })
       .finally(() => {
-        if (!cancelled) setUserPageLoading(false);
+        if (!cancelled) {
+          setUserPageLoading(false);
+        }
       });
-    return () => { cancelled = true; };
-  }, [section, userPage, userSearch, userRoleFilter, userStatusFilter, userPageRetry]);
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    section,
+    userPage,
+    userSearch,
+    userRoleFilter,
+    userStatusFilter,
+    userPageRetry,
+  ]);
 
   const handleCreateResort = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -289,12 +328,24 @@ export function AdminDashboard() {
       title={currentSection.title}
       subtitle={currentSection.subtitle}
       actions={
-        data && (
-          <div className="inline-flex items-center gap-2 rounded-full border border-emerald-200 bg-emerald-50 px-4 py-1.5 text-xs font-semibold text-emerald-800">
-            <Database className="h-3.5 w-3.5" />
-            MongoDB ({data.system.connectionMode.toUpperCase()}): {data.system.dbStatus}
+        <div className="flex flex-wrap items-center gap-3">
+          <button
+            type="button"
+            onClick={handleRefresh}
+            disabled={loading || refreshing}
+            aria-label={refreshing ? 'Refreshing dashboard data' : 'Refresh dashboard data'}
+            className="inline-flex items-center gap-2 rounded-full border border-stone-300 bg-white px-4 py-1.5 text-xs font-semibold text-[#0F2926] transition-colors hover:bg-stone-50 disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} aria-hidden="true" />
+            {refreshing ? 'Refreshing…' : 'Refresh data'}
+          </button>
+          {data && (
+            <div className="inline-flex items-center gap-2 rounded-full border border-emerald-200 bg-emerald-50 px-4 py-1.5 text-xs font-semibold text-emerald-800">
+              <Database className="h-3.5 w-3.5" />
+              MongoDB ({data.system.connectionMode.toUpperCase()}): {data.system.dbStatus}
+            </div>
+          )}
           </div>
-        )
       }
     >
       {loading && !data ? (
