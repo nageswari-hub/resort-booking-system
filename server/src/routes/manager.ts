@@ -82,6 +82,14 @@ router.get(
   '/analytics',
   asyncHandler(async (req, res) => {
     const requestedResortId = req.query.resortId as string | undefined;
+    if (
+      req.user?.role !== 'admin' &&
+      requestedResortId &&
+      req.user?.assignedResortId &&
+      requestedResortId !== req.user.assignedResortId
+    ) {
+      throw new AppError(403, 'You can only view inventory and analytics for your assigned resort');
+    }
     const resortId = getScopedResortId(req, requestedResortId);
 
     const [analytics, resorts, roomTypes, rooms, pricingRules] = await Promise.all([
@@ -98,6 +106,44 @@ router.get(
         .lean(),
     ]);
 
+    const categoryInventorySummary = roomTypes.map((rt) => {
+      const rtId = rt._id.toString();
+      const matchingRooms = rooms.filter((r) => {
+        const ref = r.roomTypeId as unknown as { _id?: { toString(): string } } | { toString(): string } | null;
+        const refId = ref && typeof ref === 'object' && '_id' in ref && ref._id ? ref._id.toString() : ref?.toString();
+        return refId === rtId;
+      });
+
+      const totalRooms = matchingRooms.length;
+      const activeRooms = matchingRooms.filter((r) => r.isActive !== false).length;
+      const inactiveRooms = matchingRooms.filter((r) => r.isActive === false).length;
+      const availableRooms = matchingRooms.filter(
+        (r) => r.isActive !== false && r.housekeepingStatus === 'available'
+      ).length;
+      const occupiedRooms = matchingRooms.filter(
+        (r) => r.isActive !== false && r.housekeepingStatus === 'occupied'
+      ).length;
+      const maintenanceRooms = matchingRooms.filter(
+        (r) => r.isActive !== false && r.housekeepingStatus === 'maintenance'
+      ).length;
+      const occupancyPercentage = activeRooms > 0 ? Math.round((occupiedRooms / activeRooms) * 100) : 0;
+
+      return {
+        roomTypeId: rtId,
+        name: rt.name,
+        category: rt.category,
+        basePrice: rt.basePrice,
+        active: rt.active !== false,
+        totalRooms,
+        activeRooms,
+        availableRooms,
+        occupiedRooms,
+        maintenanceRooms,
+        inactiveRooms,
+        occupancyPercentage,
+      };
+    });
+
     res.json({
       activeResortId: resortId || null,
       resorts,
@@ -105,6 +151,7 @@ router.get(
       roomTypes,
       rooms,
       pricingRules,
+      categoryInventorySummary,
     });
   })
 );
