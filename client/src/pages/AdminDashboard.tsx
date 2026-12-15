@@ -1,5 +1,5 @@
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import {
   Activity,
@@ -20,6 +20,7 @@ import { KpiCard } from '../components/KpiCard';
 import { StatusBadge } from '../components/StatusBadge';
 import { apiRequest } from '../lib/api';
 import { filterResortsByName } from '../lib/resortSearch.js';
+import { shouldFocusResortSearch } from '../lib/resortSearchShortcut.js';
 import { sortResortsByName, type ResortNameSortDirection } from '../lib/adminResortSort.js';
 import { getAdminResortStatusSummary } from '../lib/adminResortStatusSummary.js';
 import { getResortProfileCompleteness } from '../lib/resortProfileCompleteness.js';
@@ -82,6 +83,7 @@ export function AdminDashboard() {
   const [userIdCopyFeedback, setUserIdCopyFeedback] = useState<{ userId: string; message: string; error: boolean } | null>(null);
   const [overviewError, setOverviewError] = useState('');
   const [resortSearch, setResortSearch] = useState('');
+  const resortSearchInputRef = useRef<HTMLInputElement>(null);
   const [resortNameSort, setResortNameSort] = useState<ResortNameSortDirection>('asc');
   const [userSearch, setUserSearch] = useState('');
   const [userRoleFilter, setUserRoleFilter] = useState<UserRole | 'all'>('all');
@@ -135,6 +137,19 @@ export function AdminDashboard() {
 
   useEffect(() => {
     loadOverview().catch(() => undefined);
+  }, []);
+
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (!resortSearchInputRef.current) return;
+      const dialogOpen = document.querySelector('[role="dialog"], [aria-modal="true"], dialog[open]') !== null;
+      if (!shouldFocusResortSearch(event, dialogOpen)) return;
+      event.preventDefault();
+      resortSearchInputRef.current.focus();
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
   }, []);
 
   useEffect(() => {
@@ -422,6 +437,7 @@ export function AdminDashboard() {
                   </div>
                   <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_auto]">
                     <input
+                      ref={resortSearchInputRef}
                       type="search"
                       value={resortSearch}
                       onChange={(event) => setResortSearch(event.target.value)}
