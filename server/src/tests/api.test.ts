@@ -6,6 +6,7 @@ import { createApp } from '../app.js';
 import { seedDatabase } from '../seed/seedData.js';
 import { Room } from '../models/Room.js';
 import { Resort } from '../models/Resort.js';
+import { Booking } from '../models/Booking.js';
 
 let mongod: MongoMemoryServer;
 const app = createApp();
@@ -304,25 +305,56 @@ describe('Resort Booking Platform API', () => {
     expect(response.body.auditLogs[0]).toHaveProperty('createdAt');
   });
 
-  it('provides real user search and filter fields only to platform admins', async () => {
+  it('paginates and filters admin users with validated parameters and admin authorization', async () => {
     const { User } = await import('../models/User.js');
-    const response = await request(app)
-      .get('/api/admin/overview')
-      .set('Authorization', `Bearer ${adminToken}`);
+    const emailPrefix = `pagination-${Date.now()}`;
+    await User.insertMany(Array.from({ length: 11 }, (_, index) => ({
+      fullName: `Pagination User ${index}`,
+      email: `${emailPrefix}-${index}@example.com`,
+      passwordHash: 'unused',
+      role: index === 0 ? 'guest' : 'manager',
+      isActive: index === 0,
+    })));
 
-    expect(response.status).toBe(200);
-    expect(response.body.users).toHaveLength(await User.countDocuments());
-    response.body.users.forEach((user: { fullName: string; email: string; role: string; isActive: boolean }) => {
-      expect(user.fullName).toBeTruthy();
-      expect(user.email).toBeTruthy();
-      expect(['guest', 'staff', 'manager', 'admin']).toContain(user.role);
-      expect(typeof user.isActive).toBe('boolean');
-    });
+    try {
+      const firstPage = await request(app)
+        .get('/api/admin/users')
+        .query({ search: emailPrefix.toUpperCase(), page: 1, pageSize: 10 })
+        .set('Authorization', `Bearer ${adminToken}`);
+      expect(firstPage.status).toBe(200);
+      expect(firstPage.body.users).toHaveLength(10);
+      expect(firstPage.body.pagination).toEqual({ page: 1, pageSize: 10, totalUsers: 11, totalPages: 2 });
 
-    const nonAdmin = await request(app)
-      .get('/api/admin/overview')
-      .set('Authorization', `Bearer ${managerToken}`);
-    expect(nonAdmin.status).toBe(403);
+      const secondPage = await request(app)
+        .get('/api/admin/users')
+        .query({ search: emailPrefix.toUpperCase(), page: 2, pageSize: 10 })
+        .set('Authorization', `Bearer ${adminToken}`);
+      expect(secondPage.status).toBe(200);
+      expect(secondPage.body.users).toHaveLength(1);
+      expect(firstPage.body.users.some((user: { _id: string }) => user._id === secondPage.body.users[0]._id)).toBe(false);
+
+      const filtered = await request(app)
+        .get('/api/admin/users')
+        .query({ search: emailPrefix, role: 'manager', status: 'suspended' })
+        .set('Authorization', `Bearer ${adminToken}`);
+      expect(filtered.status).toBe(200);
+      expect(filtered.body.pagination.totalUsers).toBe(10);
+      expect(filtered.body.users.every((user: { role: string; isActive: boolean }) => user.role === 'manager' && !user.isActive)).toBe(true);
+
+      for (const query of ['page=0', 'page=not-a-number', 'pageSize=50', 'pageSize=10&role=invalid']) {
+        const invalid = await request(app)
+          .get(`/api/admin/users?${query}`)
+          .set('Authorization', `Bearer ${adminToken}`);
+        expect(invalid.status).toBe(400);
+      }
+
+      const nonAdmin = await request(app)
+        .get('/api/admin/users')
+        .set('Authorization', `Bearer ${managerToken}`);
+      expect(nonAdmin.status).toBe(403);
+    } finally {
+      await User.deleteMany({ email: new RegExp(`^${emailPrefix}`) });
+    }
   });
 
   describe('Admin dashboard analytics', () => {
@@ -461,6 +493,377 @@ describe('Resort Booking Platform API', () => {
       .set('Authorization', `Bearer ${staffToken}`);
     expect(checkOutRes.status).toBe(200);
     expect(checkOutRes.body.booking.status).toBe('checked_out');
+  });
+
+  describe('Staff Check-in/out Validation', () => {
+    beforeEach(async () => {
+      // Reset bookings to seed state before each test
+      await Booking.deleteMany({});
+      const resorts = await Resort.find({}).lean();
+      const maldivesResort = resorts.find((r) => r.slug === 'aurelia-coral-cove');
+      const zermattResort = resorts.find((r) => r.slug === 'alpenhaus-solitude-sanctuary');
+      const amalfiResort = resorts.find((r) => r.slug === 'vela-vista-cliffside');
+
+      const roomTypes = await mongoose.model('RoomType').find({}).lean();
+      const malVilla = roomTypes.find((rt) => rt.name === 'Lagoon Overwater Villa');
+      const malCabana = roomTypes.find((rt) => rt.name === 'Beachfront Horizon Cabana');
+      const zerSuite = roomTypes.find((rt) => rt.name === 'Matterhorn Panorama Suite');
+      const amaSuite = roomTypes.find((rt) => rt.name === 'Tyrrhenian Terrace Suite');
+
+      const rooms = await Room.find({}).lean();
+      const malVilla101 = rooms.find((r) => r.roomNumber === '101');
+      const malCabana201 = rooms.find((r) => r.roomNumber === '201');
+      const zerSuite401 = rooms.find((r) => r.roomNumber === '401');
+      const amaSuite601 = rooms.find((r) => r.roomNumber === '601');
+
+      const users = await mongoose.model('User').find({}).lean();
+      const guestUser = users.find((u) => u.email === 'guest@aurelia.com');
+
+      const now = new Date();
+      const addDays = (base: Date, days: number) => new Date(Date.UTC(base.getUTCFullYear(), base.getUTCMonth(), base.getUTCDate() + days, 12, 0, 0));
+
+      await Booking.insertMany([
+        {
+          bookingCode: 'AUR-90421A',
+          resortId: maldivesResort._id,
+          roomTypeId: malVilla._id,
+          roomId: malVilla101._id,
+          guestId: guestUser._id,
+          checkIn: addDays(now, -1),
+          checkOut: addDays(now, 3),
+          guestsCount: 2,
+          nights: 4,
+          addOns: [{ code: 'SPA_RITUAL', name: 'Couples Coastal Spa Ritual', price: 180, quantity: 1 }],
+          pricingBreakdown: { baseNightlyRate: 890, adjustedNightlyRate: 1068, nights: 4, roomSubtotal: 4272, addOnsTotal: 180, taxes: 534.24, totalAmount: 4986.24, appliedRuleTitles: ['Festive Season Peak Premium'] },
+          status: 'checked_in',
+          paymentStatus: 'paid',
+          specialRequests: 'Hypoallergenic pillows and evening sunset champagne.',
+          checkedInAt: addDays(now, -1),
+        },
+        {
+          bookingCode: 'AUR-77102B',
+          resortId: maldivesResort._id,
+          roomTypeId: malCabana._id,
+          roomId: malCabana201._id,
+          guestId: guestUser._id,
+          checkIn: addDays(now, 0),
+          checkOut: addDays(now, 4),
+          guestsCount: 2,
+          nights: 4,
+          addOns: [{ code: 'AIRPORT_TRANSFER', name: 'Private Chauffeur Airport Transfer', price: 95, quantity: 1 }],
+          pricingBreakdown: { baseNightlyRate: 620, adjustedNightlyRate: 744, nights: 4, roomSubtotal: 2976, addOnsTotal: 95, taxes: 368.52, totalAmount: 3439.52, appliedRuleTitles: ['Festive Season Peak Premium'] },
+          status: 'confirmed',
+          paymentStatus: 'paid',
+          specialRequests: 'Arriving via afternoon seaplane transfer.',
+        },
+        {
+          bookingCode: 'AUR-31984E',
+          resortId: maldivesResort._id,
+          roomTypeId: malVilla._id,
+          roomId: malVilla101._id,
+          guestId: guestUser._id,
+          checkIn: addDays(now, -10),
+          checkOut: addDays(now, -7),
+          guestsCount: 2,
+          nights: 3,
+          addOns: [],
+          pricingBreakdown: { baseNightlyRate: 890, adjustedNightlyRate: 1068, nights: 3, roomSubtotal: 3204, addOnsTotal: 0, taxes: 384.48, totalAmount: 3588.48, appliedRuleTitles: ['Festive Season Peak Premium'] },
+          status: 'checked_out',
+          paymentStatus: 'paid',
+          checkedInAt: addDays(now, -10),
+          checkedOutAt: addDays(now, -7),
+        },
+        {
+          bookingCode: 'AUR-55210C',
+          resortId: zermattResort._id,
+          roomTypeId: zerSuite._id,
+          roomId: zerSuite401._id,
+          guestId: guestUser._id,
+          checkIn: addDays(now, -2),
+          checkOut: addDays(now, 2),
+          guestsCount: 2,
+          nights: 4,
+          addOns: [],
+          pricingBreakdown: { baseNightlyRate: 740, adjustedNightlyRate: 886, nights: 4, roomSubtotal: 3544, addOnsTotal: 0, taxes: 425.28, totalAmount: 3969.28, appliedRuleTitles: ['Alpine Powder Weekend Uplift'] },
+          status: 'checked_in',
+          paymentStatus: 'paid',
+          checkedInAt: addDays(now, -2),
+        },
+        {
+          bookingCode: 'AUR-55210D',
+          resortId: zermattResort._id,
+          roomTypeId: zerSuite._id,
+          roomId: zerSuite401._id,
+          guestId: guestUser._id,
+          checkIn: addDays(now, 1),
+          checkOut: addDays(now, 5),
+          guestsCount: 2,
+          nights: 4,
+          addOns: [],
+          pricingBreakdown: { baseNightlyRate: 740, adjustedNightlyRate: 886, nights: 4, roomSubtotal: 3544, addOnsTotal: 0, taxes: 425.28, totalAmount: 3969.28, appliedRuleTitles: ['Alpine Powder Weekend Uplift'] },
+          status: 'confirmed',
+          paymentStatus: 'paid',
+        },
+        {
+          bookingCode: 'AUR-31984D',
+          resortId: amalfiResort._id,
+          roomTypeId: amaSuite._id,
+          roomId: amaSuite601._id,
+          guestId: guestUser._id,
+          checkIn: addDays(now, -10),
+          checkOut: addDays(now, -7),
+          guestsCount: 2,
+          nights: 3,
+          addOns: [{ code: 'SUNSET_DINING', name: 'Private Beachfront Sunset Tasting', price: 150, quantity: 1 }],
+          pricingBreakdown: { baseNightlyRate: 780, adjustedNightlyRate: 780, nights: 3, roomSubtotal: 2340, addOnsTotal: 150, taxes: 298.8, totalAmount: 2788.8, appliedRuleTitles: [] },
+          status: 'checked_out',
+          paymentStatus: 'paid',
+          checkedInAt: addDays(now, -10),
+          checkedOutAt: addDays(now, -7),
+        },
+      ]);
+    });
+
+    it('prevents check-in of already checked-in booking', async () => {
+      const overview = await request(app)
+        .get('/api/staff/overview')
+        .set('Authorization', `Bearer ${staffToken}`);
+      expect(overview.status).toBe(200);
+
+      const checkedInBooking = overview.body.bookings.find(
+        (b: { status: string }) => b.status === 'checked_in'
+      );
+      expect(checkedInBooking).toBeDefined();
+
+      const res = await request(app)
+        .post(`/api/staff/bookings/${checkedInBooking._id}/check-in`)
+        .set('Authorization', `Bearer ${staffToken}`);
+      expect(res.status).toBe(400);
+      expect(res.body.error).toContain('Cannot check in a booking in "checked_in" status');
+    });
+
+    it('prevents check-in of checked-out booking', async () => {
+      const overview = await request(app)
+        .get('/api/staff/overview')
+        .set('Authorization', `Bearer ${staffToken}`);
+      expect(overview.status).toBe(200);
+
+      const checkedOutBooking = overview.body.bookings.find(
+        (b: { status: string }) => b.status === 'checked_out'
+      );
+      expect(checkedOutBooking).toBeDefined();
+
+      const res = await request(app)
+        .post(`/api/staff/bookings/${checkedOutBooking._id}/check-in`)
+        .set('Authorization', `Bearer ${staffToken}`);
+      expect(res.status).toBe(400);
+      expect(res.body.error).toContain('Cannot check in a booking in "checked_out" status');
+    });
+
+    it('prevents check-out of confirmed booking (not checked in)', async () => {
+      const overview = await request(app)
+        .get('/api/staff/overview')
+        .set('Authorization', `Bearer ${staffToken}`);
+      expect(overview.status).toBe(200);
+
+      const confirmedBooking = overview.body.bookings.find(
+        (b: { status: string }) => b.status === 'confirmed'
+      );
+      expect(confirmedBooking).toBeDefined();
+
+      const res = await request(app)
+        .post(`/api/staff/bookings/${confirmedBooking._id}/check-out`)
+        .set('Authorization', `Bearer ${staffToken}`);
+      expect(res.status).toBe(400);
+      expect(res.body.error).toContain('Cannot check out a booking in "confirmed" status');
+    });
+
+    it('prevents double check-out', async () => {
+      const overview = await request(app)
+        .get('/api/staff/overview')
+        .set('Authorization', `Bearer ${staffToken}`);
+      expect(overview.status).toBe(200);
+
+      const checkedOutBooking = overview.body.bookings.find(
+        (b: { status: string }) => b.status === 'checked_out'
+      );
+      expect(checkedOutBooking).toBeDefined();
+
+      const res = await request(app)
+        .post(`/api/staff/bookings/${checkedOutBooking._id}/check-out`)
+        .set('Authorization', `Bearer ${staffToken}`);
+      expect(res.status).toBe(400);
+      expect(res.body.error).toContain('Cannot check out a booking in "checked_out" status');
+    });
+
+    it('enforces resort scope for staff on check-in', async () => {
+      const resortsRes = await request(app).get('/api/resorts');
+      const zermatt = resortsRes.body.resorts.find((r: { slug: string }) => r.slug === 'alpenhaus-solitude-sanctuary');
+      expect(zermatt).toBeDefined();
+
+      const overview = await request(app)
+        .get('/api/staff/overview')
+        .query({ resortId: zermatt._id })
+        .set('Authorization', `Bearer ${adminToken}`);
+      expect(overview.status).toBe(200);
+
+      const zermattBooking = overview.body.bookings.find(
+        (b: { status: string }) => b.status === 'confirmed'
+      );
+      expect(zermattBooking).toBeDefined();
+
+      // Staff user (assigned to maldives) cannot check in zermatt booking
+      const res = await request(app)
+        .post(`/api/staff/bookings/${zermattBooking._id}/check-in`)
+        .set('Authorization', `Bearer ${staffToken}`);
+      expect(res.status).toBe(403);
+      expect(res.body.error).toContain('Cannot check in bookings outside your assigned resort');
+    });
+
+    it('enforces resort scope for staff on check-out', async () => {
+      const resortsRes = await request(app).get('/api/resorts');
+      const zermatt = resortsRes.body.resorts.find((r: { slug: string }) => r.slug === 'alpenhaus-solitude-sanctuary');
+      expect(zermatt).toBeDefined();
+
+      const overview = await request(app)
+        .get('/api/staff/overview')
+        .query({ resortId: zermatt._id })
+        .set('Authorization', `Bearer ${adminToken}`);
+      expect(overview.status).toBe(200);
+
+      const zermattBooking = overview.body.bookings.find(
+        (b: { status: string }) => b.status === 'checked_in'
+      );
+      expect(zermattBooking).toBeDefined();
+
+      // Staff user (assigned to maldives) cannot check out zermatt booking
+      const res = await request(app)
+        .post(`/api/staff/bookings/${zermattBooking._id}/check-out`)
+        .set('Authorization', `Bearer ${staffToken}`);
+      expect(res.status).toBe(403);
+      expect(res.body.error).toContain('Cannot check out bookings outside your assigned resort');
+    });
+
+    it('allows admin to check in/check out across resorts', async () => {
+      const resortsRes = await request(app).get('/api/resorts');
+      const zermatt = resortsRes.body.resorts.find((r: { slug: string }) => r.slug === 'alpenhaus-solitude-sanctuary');
+      expect(zermatt).toBeDefined();
+
+      const overview = await request(app)
+        .get('/api/staff/overview')
+        .query({ resortId: zermatt._id })
+        .set('Authorization', `Bearer ${adminToken}`);
+      expect(overview.status).toBe(200);
+
+      const zermattBooking = overview.body.bookings.find(
+        (b: { status: string }) => b.status === 'confirmed'
+      );
+      expect(zermattBooking).toBeDefined();
+
+      // Admin can check in
+      const checkInRes = await request(app)
+        .post(`/api/staff/bookings/${zermattBooking._id}/check-in`)
+        .set('Authorization', `Bearer ${adminToken}`);
+      expect(checkInRes.status).toBe(200);
+      expect(checkInRes.body.booking.status).toBe('checked_in');
+
+      // Admin can check out
+      const checkOutRes = await request(app)
+        .post(`/api/staff/bookings/${zermattBooking._id}/check-out`)
+        .set('Authorization', `Bearer ${adminToken}`);
+      expect(checkOutRes.status).toBe(200);
+      expect(checkOutRes.body.booking.status).toBe('checked_out');
+    });
+
+    it('audit logs check-in and check-out actions', async () => {
+      const overview = await request(app)
+        .get('/api/staff/overview')
+        .set('Authorization', `Bearer ${staffToken}`);
+      expect(overview.status).toBe(200);
+
+      const confirmedBooking = overview.body.bookings.find(
+        (b: { status: string }) => b.status === 'confirmed'
+      );
+      expect(confirmedBooking).toBeDefined();
+
+      // Check in
+      await request(app)
+        .post(`/api/staff/bookings/${confirmedBooking._id}/check-in`)
+        .set('Authorization', `Bearer ${staffToken}`);
+
+      // Check out
+      await request(app)
+        .post(`/api/staff/bookings/${confirmedBooking._id}/check-out`)
+        .set('Authorization', `Bearer ${staffToken}`);
+
+      const auditRes = await request(app)
+        .get('/api/admin/overview')
+        .set('Authorization', `Bearer ${adminToken}`);
+      expect(auditRes.status).toBe(200);
+
+      const checkInLog = auditRes.body.auditLogs.find(
+        (l: { action: string; entityId: string }) =>
+          l.action === 'GUEST_CHECKED_IN' && l.entityId === confirmedBooking._id
+      );
+      expect(checkInLog).toBeDefined();
+      expect(checkInLog.details).toContain(confirmedBooking.bookingCode);
+
+      const checkOutLog = auditRes.body.auditLogs.find(
+        (l: { action: string; entityId: string }) =>
+          l.action === 'GUEST_CHECKED_OUT' && l.entityId === confirmedBooking._id
+      );
+      expect(checkOutLog).toBeDefined();
+      expect(checkOutLog.details).toContain(confirmedBooking.bookingCode);
+      expect(checkOutLog.details).toContain('room marked dirty');
+    });
+
+    it('returns populated booking with guest, room, and room type details on check-in', async () => {
+      const overview = await request(app)
+        .get('/api/staff/overview')
+        .set('Authorization', `Bearer ${staffToken}`);
+      expect(overview.status).toBe(200);
+
+      const confirmedBooking = overview.body.bookings.find(
+        (b: { status: string }) => b.status === 'confirmed'
+      );
+      expect(confirmedBooking).toBeDefined();
+
+      const res = await request(app)
+        .post(`/api/staff/bookings/${confirmedBooking._id}/check-in`)
+        .set('Authorization', `Bearer ${staffToken}`);
+      expect(res.status).toBe(200);
+      expect(res.body.booking).toBeDefined();
+      expect(res.body.booking.guestId).toBeDefined();
+      expect(res.body.booking.guestId.fullName).toBeDefined();
+      expect(res.body.booking.roomId).toBeDefined();
+      expect(res.body.booking.roomId.roomNumber).toBeDefined();
+      expect(res.body.booking.roomTypeId).toBeDefined();
+      expect(res.body.booking.roomTypeId.name).toBeDefined();
+    });
+
+    it('returns populated booking with guest, room, and room type details on check-out', async () => {
+      const overview = await request(app)
+        .get('/api/staff/overview')
+        .set('Authorization', `Bearer ${staffToken}`);
+      expect(overview.status).toBe(200);
+
+      const checkedInBooking = overview.body.bookings.find(
+        (b: { status: string }) => b.status === 'checked_in'
+      );
+      expect(checkedInBooking).toBeDefined();
+
+      const res = await request(app)
+        .post(`/api/staff/bookings/${checkedInBooking._id}/check-out`)
+        .set('Authorization', `Bearer ${staffToken}`);
+      expect(res.status).toBe(200);
+      expect(res.body.booking).toBeDefined();
+      expect(res.body.booking.guestId).toBeDefined();
+      expect(res.body.booking.guestId.fullName).toBeDefined();
+      expect(res.body.booking.roomId).toBeDefined();
+      expect(res.body.booking.roomId.roomNumber).toBeDefined();
+      expect(res.body.booking.roomTypeId).toBeDefined();
+      expect(res.body.booking.roomTypeId.name).toBeDefined();
+    });
   });
 
   it('computes manager analytics KPIs and creates seasonal pricing rules', async () => {
@@ -713,6 +1116,44 @@ describe('Resort Booking Platform API', () => {
   });
 
   describe('Staff Dashboard Ticket Assignment & Priority', () => {
+    beforeEach(async () => {
+      // Reset service requests to seed state before each test
+      await mongoose.model('ServiceRequest').deleteMany({});
+      const resorts = await Resort.find({}).lean();
+      const maldivesResort = resorts.find((r) => r.slug === 'aurelia-coral-cove');
+      const rooms = await Room.find({ resortId: maldivesResort._id }).lean();
+      const bookings = await Booking.find({ resortId: maldivesResort._id }).lean();
+      const users = await mongoose.model('User').find({}).lean();
+      const guestUser = users.find((u) => u.email === 'guest@aurelia.com');
+      const staffUser = users.find((u) => u.email === 'staff@aurelia.com');
+
+      await mongoose.model('ServiceRequest').insertMany([
+        {
+          resortId: maldivesResort._id,
+          bookingId: bookings[0]._id,
+          roomId: rooms[0]._id,
+          guestId: guestUser._id,
+          category: 'spa',
+          title: 'Reserve sunset couples massage at 17:30',
+          notes: 'Prefer overwater pavilion #2 if available.',
+          priority: 'high',
+          status: 'open',
+        },
+        {
+          resortId: maldivesResort._id,
+          bookingId: bookings[0]._id,
+          roomId: rooms[0]._id,
+          guestId: guestUser._id,
+          category: 'housekeeping',
+          title: 'Extra beach towels and turndown service',
+          notes: 'Please replenish chilled sparkling water.',
+          priority: 'normal',
+          status: 'in_progress',
+          assignedTo: staffUser._id,
+        },
+      ]);
+    });
+
     it('returns staffUsers list in overview for assignee dropdown', async () => {
       const res = await request(app)
         .get('/api/staff/overview')
@@ -993,7 +1434,7 @@ describe('Resort Booking Platform API', () => {
       const maldivesResort = await Resort.findOne({ slug: 'aurelia-coral-cove' });
       const zermattResort = await Resort.findOne({ slug: 'alpenhaus-solitude-sanctuary' });
       const amalfiResort = await Resort.findOne({ slug: 'vela-vista-cliffside' });
-      
+
       const roomTypes = await mongoose.model('RoomType').find({}).lean();
       const malVilla = roomTypes.find((rt) => rt.name === 'Lagoon Overwater Villa');
       const malCabana = roomTypes.find((rt) => rt.name === 'Beachfront Horizon Cabana');
@@ -1002,7 +1443,7 @@ describe('Resort Booking Platform API', () => {
       const zerVilla = roomTypes.find((rt) => rt.name === 'Timber & Stone Chalet Villa');
       const amaSuite = roomTypes.find((rt) => rt.name === 'Tyrrhenian Terrace Suite');
       const amaPent = roomTypes.find((rt) => rt.name === 'Cliffside Belvedere Penthouse');
-      
+
       await Room.insertMany([
         { resortId: maldivesResort._id, roomTypeId: malVilla._id, roomNumber: '101', floor: 1, housekeepingStatus: 'occupied' },
         { resortId: maldivesResort._id, roomTypeId: malVilla._id, roomNumber: '102', floor: 1, housekeepingStatus: 'available' },
