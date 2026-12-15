@@ -1491,6 +1491,29 @@ describe('Resort Booking Platform API', () => {
   });
 
   describe('Staff Dashboard Housekeeping Filters', () => {
+    it('counts active rooms across the assigned resort before applying housekeeping filters', async () => {
+      const { body } = await request(app).get('/api/staff/overview')
+        .query({ roomFloor: '99', roomStatus: 'available' })
+        .set('Authorization', `Bearer ${staffToken}`).expect(200);
+      expect(body.rooms).toHaveLength(0);
+      const rooms = await Room.find({ resortId: body.activeResortId, isActive: true }).lean();
+      expect(rooms.length).toBeGreaterThan(0);
+      expect(body.occupancy.total).toBe(rooms.length);
+      for (const status of ['occupied', 'available', 'dirty', 'cleaning', 'maintenance']) {
+        expect(body.occupancy[status]).toBe(rooms.filter(room => room.housekeepingStatus === status).length);
+      }
+      expect(body.occupancy.percentage).toBe(Math.round(body.occupancy.occupied * 100 / rooms.length));
+    });
+
+    it('reports zero occupancy for a scope with no rooms', async () => {
+      const { body } = await request(app).get('/api/staff/overview')
+        .query({ resortId: new mongoose.Types.ObjectId().toString() })
+        .set('Authorization', `Bearer ${adminToken}`).expect(200);
+      expect(body.occupancy).toEqual({
+        total: 0, occupied: 0, available: 0, dirty: 0, cleaning: 0, maintenance: 0, percentage: 0,
+      });
+    });
+
     it('filters rooms by housekeeping status', async () => {
       const res = await request(app)
         .get('/api/staff/overview')
