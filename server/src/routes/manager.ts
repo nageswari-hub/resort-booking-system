@@ -1017,6 +1017,7 @@ router.get(
 );
 
 router.get(
+  '/lead-time-report',
   '/cancellation-analytics',
   asyncHandler(async (req, res) => {
     const requestedResortId = req.query.resortId as string | undefined;
@@ -1026,6 +1027,7 @@ router.get(
       req.user?.assignedResortId &&
       requestedResortId !== req.user.assignedResortId
     ) {
+      throw new AppError(403, 'You can only view lead-time reports for your assigned resort');
       throw new AppError(403, 'You can only view cancellation analytics for your assigned resort');
     }
     const resortId = getScopedResortId(req, requestedResortId);
@@ -1053,6 +1055,76 @@ router.get(
     const windowEndExclusive = new Date(windowEndInclusive);
     windowEndExclusive.setUTCDate(windowEndExclusive.getUTCDate() + 1);
 
+    const matchStage: Record<string, unknown> = {
+      status: { $ne: 'cancelled' },
+      checkIn: { $gte: windowStart, $lt: windowEndExclusive },
+    };
+    if (resortId && mongoose.Types.ObjectId.isValid(resortId)) {
+      matchStage.resortId = new mongoose.Types.ObjectId(resortId);
+    }
+
+    const bookings = await Booking.aggregate([
+      { $match: matchStage },
+      {
+        $project: {
+          leadDays: {
+            $max: [
+              0,
+              {
+                $dateDiff: {
+                  startDate: { $dateTrunc: { date: '$createdAt', unit: 'day', timezone: 'UTC' } },
+                  endDate: { $dateTrunc: { date: '$checkIn', unit: 'day', timezone: 'UTC' } },
+                  unit: 'day',
+                },
+              },
+            ],
+          },
+        },
+      },
+    ]);
+
+    const defs = [
+      { key: 'same_day', label: 'Same day (0d)', min: 0, max: 0 },
+      { key: '1_3', label: '1–3 days', min: 1, max: 3 },
+      { key: '4_7', label: '4–7 days', min: 4, max: 7 },
+      { key: '8_14', label: '8–14 days', min: 8, max: 14 },
+      { key: '15_30', label: '15–30 days', min: 15, max: 30 },
+      { key: '30_plus', label: '30+ days', min: 31, max: Number.POSITIVE_INFINITY },
+    ];
+
+    const counts = new Map<string, number>(defs.map((d) => [d.key, 0]));
+    let totalLeadDays = 0;
+
+    for (const b of bookings) {
+      const days = Number(b.leadDays ?? 0);
+      totalLeadDays += days;
+      const seg = defs.find((d) => days >= d.min && days <= d.max) ?? defs[defs.length - 1];
+      counts.set(seg.key, (counts.get(seg.key) ?? 0) + 1);
+    }
+
+    const totalBookings = bookings.length;
+    const averageLeadDays =
+      totalBookings > 0 ? Math.round((totalLeadDays / totalBookings) * 10) / 10 : 0;
+
+    const segments = defs.map((d) => {
+      const count = counts.get(d.key) ?? 0;
+      const percentage = totalBookings > 0 ? Math.round((count / totalBookings) * 1000) / 10 : 0;
+      return {
+        key: d.key,
+        label: d.label,
+        count,
+        percentage,
+      };
+    });
+
+    res.json({
+      startDate: startStr,
+      endDate: endStr,
+      leadTimeRule:
+        'Non-cancelled bookings with checkIn in range; lead time = UTC day difference between createdAt and checkIn.',
+      totalBookings,
+      averageLeadDays,
+      segments,
     const matchBase: Record<string, unknown> = {
       checkIn: { $gte: windowStart, $lt: windowEndExclusive },
     };
