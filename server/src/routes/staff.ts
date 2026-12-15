@@ -31,10 +31,11 @@ const updateRoomStatusSchema = z.object({
 }).or(z.object({ assignedTo: z.string().regex(/^[a-f0-9]{24}$/i) }).strict())
   .or(z.object({ cleaningItem: z.enum(CLEANING_ITEMS), checked: z.boolean() }).strict());
 
+const ticketPriority = z.enum(['low', 'normal', 'high', 'urgent']);
 const updateTicketSchema = z.object({
   status: z.enum(['open', 'in_progress', 'resolved']).optional(),
   assignedTo: z.string().optional().nullable(),
-  priority: z.enum(['low', 'normal', 'high', 'urgent']).optional(),
+  priority: ticketPriority.optional(),
 });
 
 router.get(
@@ -601,6 +602,32 @@ router.patch(
   })
 );
 
+router.post(
+  '/tickets',
+  validateBody(z.object({
+    roomId: z.string().regex(/^[a-f0-9]{24}$/i),
+    description: z.string().trim().min(3).max(500),
+    priority: ticketPriority,
+  }).strict()),
+  asyncHandler(async (req, res) => {
+    const { roomId, description, priority } = req.body;
+    const room = await Room.findOne({ _id: roomId, isActive: true }).select('resortId roomNumber');
+    if (!room) throw new AppError(404, 'Active room not found.');
+    if (req.user!.role !== 'admin' && room.resortId.toString() !== req.user!.assignedResortId) {
+      throw new AppError(403, 'Cannot report issues outside your assigned resort.');
+    }
+    const ticket = await ServiceRequest.create({
+      roomId: room._id, resortId: room.resortId, reportedBy: req.user!.userId,
+      category: 'maintenance', title: `Room ${room.roomNumber} maintenance`, notes: description, priority,
+    });
+    await recordAudit({
+      req, action: 'SERVICE_REQUEST_CREATED', entityType: 'ServiceRequest',
+      entityId: ticket.id, details: `${ticket.title} (${priority})`,
+    });
+    res.status(201).json({ ticket });
+  })
+);
+
 router.patch(
   '/tickets/:id',
   validateBody(updateTicketSchema),
@@ -610,6 +637,9 @@ router.patch(
     // Fetch current ticket for audit comparison
     const currentTicket = await ServiceRequest.findById(req.params.id);
     if (!currentTicket) throw new AppError(404, 'Service ticket not found.');
+    if (req.user!.role !== 'admin' && currentTicket.resortId.toString() !== req.user!.assignedResortId) {
+      throw new AppError(403, 'Cannot update tickets outside your assigned resort.');
+    }
 
     const updateData: Record<string, unknown> = {};
     const auditDetails: string[] = [];
@@ -630,7 +660,7 @@ router.patch(
         const ticketResortId = currentTicket.resortId?._id
           ? currentTicket.resortId._id.toString()
           : currentTicket.resortId?.toString();
-        if (req.user!.role !== 'admin' && ticketResortId !== assignee.assignedResortId?.toString()) {
+        if ((currentTicket.reportedBy || req.user!.role !== 'admin') && ticketResortId !== assignee.assignedResortId?.toString()) {
           throw new AppError(403, 'Cannot assign ticket to staff from a different resort.');
         }
       }

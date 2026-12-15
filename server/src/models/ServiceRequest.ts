@@ -6,9 +6,10 @@ export type ServiceStatus = 'open' | 'in_progress' | 'resolved';
 
 export interface IServiceRequest extends Document {
   resortId: Types.ObjectId;
-  bookingId: Types.ObjectId;
+  bookingId?: Types.ObjectId;
+  reportedBy?: Types.ObjectId;
   roomId?: Types.ObjectId | null;
-  guestId: Types.ObjectId;
+  guestId?: Types.ObjectId;
   category: ServiceCategory;
   title: string;
   notes: string;
@@ -22,9 +23,10 @@ export interface IServiceRequest extends Document {
 const serviceRequestSchema = new Schema<IServiceRequest>(
   {
     resortId: { type: Schema.Types.ObjectId, ref: 'Resort', required: true },
-    bookingId: { type: Schema.Types.ObjectId, ref: 'Booking', required: true },
+    bookingId: { type: Schema.Types.ObjectId, ref: 'Booking', required: function () { return !this.reportedBy; } },
+    reportedBy: { type: Schema.Types.ObjectId, ref: 'User' },
     roomId: { type: Schema.Types.ObjectId, ref: 'Room', default: null },
-    guestId: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+    guestId: { type: Schema.Types.ObjectId, ref: 'User', required: function () { return !this.reportedBy; } },
     category: {
       type: String,
       enum: ['housekeeping', 'concierge', 'dining', 'spa', 'maintenance'],

@@ -1566,6 +1566,46 @@ describe('Resort Booking Platform API', () => {
       ]);
     });
 
+    const reportIssue = (roomId: string, token = staffToken) => request(app).post('/api/staff/tickets')
+      .set('Authorization', `Bearer ${token}`).send({ roomId, description: 'Leaking sink', priority: 'high' });
+
+    it('tracks staff maintenance through service tickets without changing occupancy or notifying guests', async () => {
+      const room = await Room.findOneAndUpdate({ roomNumber: '101' }, { housekeepingStatus: 'occupied' }).orFail();
+      try {
+        const { body: { ticket } } = await reportIssue(room.id).expect(201);
+        expect(ticket).toMatchObject({
+          category: 'maintenance', roomId: room.id, resortId: room.resortId.toString(),
+          notes: 'Leaking sink', priority: 'high', status: 'open',
+        });
+        expect(ticket.guestId).toBeUndefined();
+        const auth = `Bearer ${staffToken}`;
+        await request(app).patch(`/api/staff/tickets/${ticket._id}`).set('Authorization', auth)
+          .send({ status: 'in_progress' }).expect(200);
+        const overview = await request(app).get('/api/staff/overview').set('Authorization', auth).expect(200);
+        expect(overview.body.tickets).toContainEqual(expect.objectContaining({
+          _id: ticket._id, status: 'in_progress', roomId: expect.objectContaining({ roomNumber: '101' }),
+        }));
+        expect((await Room.findById(room.id))?.housekeepingStatus).toBe('occupied');
+        const guest = await request(app).get('/api/guest-services').set('Authorization', `Bearer ${guestToken}`).expect(200);
+        expect(guest.body.requests).not.toContainEqual(expect.objectContaining({ _id: ticket._id }));
+      } finally {
+        await Room.updateOne({ _id: room.id }, { housekeepingStatus: room.housekeepingStatus });
+      }
+    });
+
+    it('rejects unauthorized and invalid room reports and cross-resort ticket updates', async () => {
+      const room = await Room.findOne({ roomNumber: '402' }).orFail();
+      await reportIssue(room.id, guestToken).expect(403);
+      await reportIssue(room.id).expect(403);
+      const { body: { ticket } } = await reportIssue(room.id, adminToken).expect(201);
+      await request(app).patch(`/api/staff/tickets/${ticket._id}`).set('Authorization', `Bearer ${staffToken}`)
+        .send({ status: 'resolved' }).expect(403);
+      for (const fields of [{ description: '   ', priority: 'low' }, { description: 'Leaking sink', priority: 'invalid' }]) {
+        await request(app).post('/api/staff/tickets').set('Authorization', `Bearer ${staffToken}`)
+          .send({ roomId: room.id, ...fields }).expect(400);
+      }
+    });
+
     it('returns staffUsers list in overview for assignee dropdown', async () => {
       const res = await request(app)
         .get('/api/staff/overview')

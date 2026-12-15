@@ -107,12 +107,13 @@ type RoomChange = Partial<Pick<RoomUnit, 'housekeepingStatus' | 'notes' | 'assig
 
 interface RoomCardProps {
   room: RoomUnit;
+  onReport: (room: RoomUnit) => void;
   staffUsers: StaffUser[];
   cleaningItems: string[];
   onUpdate: (roomId: string, changes: RoomChange) => Promise<void>;
 }
 
-function RoomCard({ room, staffUsers, cleaningItems, onUpdate }: RoomCardProps) {
+function RoomCard({ room, staffUsers, cleaningItems, onUpdate, onReport }: RoomCardProps) {
   const [saving, setSaving] = useState(false);
   const [roomError, setRoomError] = useState('');
   const completed = room.cleaningChecklist ?? [];
@@ -279,9 +280,15 @@ function RoomCard({ room, staffUsers, cleaningItems, onUpdate }: RoomCardProps) 
           </button>
         ))}
       </div>
+      <button type="button" aria-haspopup="dialog" onClick={() => onReport(room)}
+        className="mt-4 inline-flex cursor-pointer items-center gap-2 text-xs font-semibold text-[#0F2926] hover:underline">
+        <AlertCircle className="h-4 w-4" /> Report maintenance issue
+      </button>
     </div>
   );
 }
+
+const ticketPriorities = ['low', 'normal', 'high', 'urgent'] as const;
 
 export function StaffDashboard() {
   const { user } = useAuth();
@@ -295,6 +302,9 @@ export function StaffDashboard() {
   const [selectedResortId, setSelectedResortId] = useState<string>('');
   const [tab, setTab] = useState<'desk' | 'rooms' | 'tickets' | 'requests' | 'early' | 'late'>('desk');
   const [requestError, setRequestError] = useState('');
+  const reportDialog = useRef<HTMLDialogElement>(null);
+  const [reportRoom, setReportRoom] = useState<RoomUnit | null>(null);
+  const [reportError, setReportError] = useState('');
   const [loading, setLoading] = useState(true);
   const [filters, setFilters] = useState<FilterState>({
     search: '',
@@ -425,6 +435,29 @@ export function StaffDashboard() {
       await loadOverview();
     } catch (error) {
       setRequestError(error instanceof Error ? error.message : 'Unable to update this request.');
+    } finally {
+      setActionLoading(null);
+    }
+  };
+
+  const reportMaintenance = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!reportRoom || actionLoading) return;
+    const fields = new FormData(event.currentTarget);
+    setActionLoading('maintenance');
+    setReportError('');
+    try {
+      await apiRequest('/staff/tickets', {
+        method: 'POST',
+        body: JSON.stringify({
+          roomId: reportRoom._id, description: fields.get('description'), priority: fields.get('priority'),
+        }),
+      });
+      reportDialog.current?.close();
+      updateFilters({ ticketAssignee: '', ticketPriority: '', ticketStatus: '' });
+      setTab('tickets');
+    } catch (error) {
+      setReportError(error instanceof Error ? error.message : 'Could not report the issue.');
     } finally {
       setActionLoading(null);
     }
@@ -1036,6 +1069,11 @@ export function StaffDashboard() {
               staffUsers={data?.staffUsers ?? []}
               cleaningItems={data?.cleaningItems ?? []}
               onUpdate={updateRoom}
+              onReport={room => {
+                setReportRoom(room);
+                setReportError('');
+                reportDialog.current?.showModal();
+              }}
             />
           ))}
         </div>
@@ -1057,10 +1095,10 @@ export function StaffDashboard() {
                   <StatusBadge status={t.status} />
                 </div>
                 <h3 className="mt-2 font-semibold text-[#0F2926]">{t.title}</h3>
-                {t.notes && <p className="mt-1 text-xs text-stone-600">{t.notes}</p>}
+                {t.notes && <p className="mt-1 whitespace-pre-wrap break-words text-sm text-stone-600">{t.notes}</p>}
                 <p className="mt-2 text-xs text-stone-500">
-                  Guest: {t.guestId?.fullName} • Room {t.roomId?.roomNumber || 'N/A'} (
-                  {t.bookingId?.bookingCode})
+                  {t.bookingId ? `Guest: ${t.guestId?.fullName || 'Guest'} • Room ${t.roomId?.roomNumber || 'N/A'} (${t.bookingId.bookingCode})`
+                    : `Staff report • ${t.resortId?.name || 'Resort'}`}
                 </p>
                 {t.assignedTo && (
                   <p className="mt-1 text-xs text-stone-500 flex items-center gap-1">
@@ -1093,10 +1131,7 @@ export function StaffDashboard() {
                   onChange={(e) => handleTicketPriority(t._id, e.target.value as ServiceRequestItem['priority'])}
                   className="w-full appearance-none pl-3 pr-8 py-2 text-sm border border-stone-300 rounded-full bg-white text-[#0F2926] focus:outline-none focus:ring-2 focus:ring-[#9E7840] focus:border-transparent cursor-pointer"
                 >
-                  <option value="low">Low</option>
-                  <option value="normal">Normal</option>
-                  <option value="high">High</option>
-                  <option value="urgent">Urgent</option>
+                  {ticketPriorities.map(p => <option key={p} value={p}>{p[0].toUpperCase() + p.slice(1)}</option>)}
                 </select>
 
                 {/* Status actions */}
@@ -1124,6 +1159,31 @@ export function StaffDashboard() {
           ))}
         </div>
       )}
+
+      <dialog ref={reportDialog} aria-labelledby="maintenance-title" onClose={e => {
+        e.currentTarget.querySelector('form')?.reset();
+        setReportRoom(null);
+      }}
+        className="m-auto w-[calc(100%-2rem)] max-w-md rounded-2xl bg-white p-6 shadow-xl backdrop:bg-black/40">
+        <form onSubmit={reportMaintenance} className="space-y-4 text-sm text-[#0F2926]">
+          <h3 id="maintenance-title" className="text-lg font-semibold">Report maintenance · Room {reportRoom?.roomNumber}</h3>
+          <label className="block font-semibold">Issue description
+            <textarea name="description" required minLength={3} maxLength={500} rows={4}
+              className="mt-2 block w-full rounded-xl border border-stone-300 p-3 font-normal" />
+          </label>
+          <label className="block font-semibold">Priority
+            <select name="priority" defaultValue="normal" className="mt-2 block w-full rounded-full border border-stone-300 px-3 py-2 font-normal">
+              {ticketPriorities.map(p => <option key={p} value={p}>{p[0].toUpperCase() + p.slice(1)}</option>)}
+            </select>
+          </label>
+          <p className="text-xs text-stone-600">Creates a service ticket and keeps the current room status.</p>
+          {reportError && <p role="alert" className="text-rose-700">{reportError}</p>}
+          <div className="flex justify-end gap-4">
+            <button type="button" onClick={() => reportDialog.current?.close()} className="cursor-pointer">Cancel</button>
+            <button disabled={!!actionLoading} className="cursor-pointer rounded-full bg-[#0F2926] px-4 py-2 font-semibold text-white disabled:opacity-50">Submit report</button>
+          </div>
+        </form>
+      </dialog>
 
       <dialog
         ref={detailsDialog}
