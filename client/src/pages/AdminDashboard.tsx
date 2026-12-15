@@ -15,14 +15,14 @@ import {
 } from 'lucide-react';
 import { DashboardShell } from '../components/DashboardShell';
 import { AdminLayout } from '../components/AdminLayout';
-import { AdminAnalytics } from '../components/AdminAnalytics';
 import { KpiCard } from '../components/KpiCard';
 import { StatusBadge } from '../components/StatusBadge';
 import { apiRequest } from '../lib/api';
 import { filterResortsByName } from '../lib/resortSearch.js';
 import { copyTextToClipboard } from '../lib/clipboard.js';
 import { getAdminOverviewStats, getAdminSection } from '../lib/adminOverview.js';
-import { adminUserRoles, buildAdminUserQuery } from '../lib/adminUserFilters.js';
+import { adminUserRoles, buildAdminUserQuery, sortAdminUsers } from '../lib/adminUserFilters.js';
+import { getAdminUserStatus } from '../lib/adminUserStatus.js';
 import { formatCurrencyExact, formatDateShort } from '../lib/format';
 import { AuditLogItem, Resort, UserRole } from '../types';
 
@@ -33,7 +33,7 @@ interface AdminOverviewResponse {
     fullName: string;
     email: string;
     role: UserRole;
-    isActive: boolean;
+    isActive?: boolean;
     assignedResortId?: { _id: string; name: string } | null;
   }>;
   recentBookings: Array<{
@@ -70,6 +70,8 @@ export function AdminDashboard() {
   const tab = section === 'bookings' ? 'ledger' : section;
   const [data, setData] = useState<AdminOverviewResponse | null>(null);
   const [loading, setLoading] = useState(true);
+  const [copyFeedback, setCopyFeedback] = useState<{ bookingId: string; message: string; error: boolean } | null>(null);
+  const [userIdCopyFeedback, setUserIdCopyFeedback] = useState<{ userId: string; message: string; error: boolean } | null>(null);
   const [overviewError, setOverviewError] = useState('');
   const [resortSearch, setResortSearch] = useState('');
   const [userSearch, setUserSearch] = useState('');
@@ -80,6 +82,7 @@ export function AdminDashboard() {
   const [userPageLoading, setUserPageLoading] = useState(false);
   const [userPageError, setUserPageError] = useState('');
   const [userPageRetry, setUserPageRetry] = useState(0);
+  const [userNameSort, setUserNameSort] = useState<'asc' | 'desc'>('asc');
 
   const [auditCopyFeedback, setAuditCopyFeedback] = useState<{
     eventId: string;
@@ -209,15 +212,44 @@ export function AdminDashboard() {
     setUserPageRetry((retry) => retry + 1);
   };
 
+  const handleCopyBookingReference = async (
+    event: React.MouseEvent<HTMLButtonElement>,
+    bookingId: string,
+    bookingCode: string
+  ) => {
+    event.stopPropagation();
+    try {
+      await copyTextToClipboard(bookingCode);
+      setCopyFeedback({ bookingId, message: 'Booking reference copied', error: false });
+    } catch {
+      setCopyFeedback({ bookingId, message: 'Could not copy booking reference', error: true });
+    }
+    window.setTimeout(() => setCopyFeedback(null), 2500);
+  };
+
+  const handleCopyUserId = async (
+    event: React.MouseEvent<HTMLButtonElement>,
+    userId: string
+  ) => {
+    event.stopPropagation();
+    try {
+      await copyTextToClipboard(userId);
+      setUserIdCopyFeedback({ userId, message: 'User ID copied!', error: false });
+    } catch {
+      setUserIdCopyFeedback({ userId, message: 'Could not copy user ID', error: true });
+    }
+    window.setTimeout(() => setUserIdCopyFeedback(null), 2500);
+  };
+
   const filteredResorts = data
     ? filterResortsByName(data.resorts, resortSearch)
     : [];
 
   const overviewStats = data ? getAdminOverviewStats(data) : null;
   const users = userPageData?.users || [];
+  const sortedUsers = sortAdminUsers(users, userNameSort);
   const sectionDetails: Record<string, { title: string; subtitle: string }> = {
     overview: { title: 'Platform overview', subtitle: 'A live snapshot of users, resort approvals, bookings, and platform activity.' },
-    analytics: { title: 'Analytics & trends', subtitle: 'Daily booking, registration, and resort creation trends from platform records.' },
     users: { title: 'User management', subtitle: 'Manage platform access, roles, and resort assignments.' },
     resorts: { title: 'Resort management', subtitle: 'Review resort profiles and manage property status.' },
     bookings: { title: 'Booking management', subtitle: 'Inspect recent bookings across the portfolio.' },
@@ -265,9 +297,7 @@ export function AdminDashboard() {
         )
       }
     >
-      {section === 'analytics' ? (
-        <AdminAnalytics />
-      ) : loading && !data ? (
+      {loading && !data ? (
         <div className="h-64 animate-pulse rounded-3xl bg-stone-200/70" />
       ) : overviewError && !data ? (
         <div role="alert" className="rounded-2xl border border-red-200 bg-white p-8 text-center">
@@ -461,7 +491,7 @@ export function AdminDashboard() {
 
             {tab === 'users' && (
               <div className="mt-6 space-y-4">
-                <div className="grid gap-3 rounded-2xl border border-stone-200 bg-white p-4 sm:grid-cols-2 xl:grid-cols-[minmax(16rem,1fr)_12rem_12rem_auto]">
+                <div className="grid gap-3 rounded-2xl border border-stone-200 bg-white p-4 sm:grid-cols-2 xl:grid-cols-[minmax(16rem,1fr)_12rem_12rem_12rem_auto]">
                   <input
                     type="search"
                     value={userSearch}
@@ -484,7 +514,7 @@ export function AdminDashboard() {
                   >
                     <option value="all">All roles</option>
                     {adminUserRoles.map((role) => (
-                      <option key={role} value={role}>{role[0].toUpperCase() + role.slice(1)}</option>
+                      <option key={role} value={role}>{role}</option>
                     ))}
                   </select>
                   <select
@@ -499,6 +529,15 @@ export function AdminDashboard() {
                     <option value="all">All statuses</option>
                     <option value="active">Active</option>
                     <option value="suspended">Suspended</option>
+                  </select>
+                  <select
+                    aria-label="Sort users by name"
+                    value={userNameSort}
+                    onChange={(event) => setUserNameSort(event.target.value as 'asc' | 'desc')}
+                    className="rounded-xl border border-stone-300 bg-white px-3 py-2.5 text-sm"
+                  >
+                    <option value="asc">Name A–Z</option>
+                    <option value="desc">Name Z–A</option>
                   </select>
                   <button
                     type="button"
@@ -521,7 +560,13 @@ export function AdminDashboard() {
                   ) : userPageError ? (
                     <div role="alert" className="px-5 py-10 text-center text-sm text-red-800">
                       <p>{userPageError}</p>
-                      <button type="button" onClick={() => setUserPageRetry((retry) => retry + 1)} className="mt-3 rounded-lg border border-stone-300 px-3 py-1.5 font-semibold">Try again</button>
+                      <button
+                        type="button"
+                        onClick={() => setUserPageRetry((retry) => retry + 1)}
+                        className="mt-3 rounded-lg border border-stone-300 px-3 py-1.5 font-semibold"
+                      >
+                        Try again
+                      </button>
                     </div>
                   ) : users.length === 0 ? (
                     <p role="status" className="px-5 py-12 text-center text-sm text-stone-500">
@@ -541,32 +586,69 @@ export function AdminDashboard() {
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-stone-100">
-                        {users.map((u) => (
+                        {sortedUsers.map((u) => (
                           <tr key={u._id}>
-                            <td className="px-5 py-3.5 font-semibold text-[#0F2926]">{u.fullName}</td>
+                            <td className="px-5 py-3.5 font-semibold text-[#0F2926]">
+                              <div>{u.fullName}</div>
+                              <div className="mt-1 flex flex-wrap items-center gap-1 text-[11px] font-normal text-stone-500">
+                                <span className="font-mono">{u._id}</span>
+                                <button
+                                  type="button"
+                                  aria-label={`Copy user ID ${u._id}`}
+                                  title="Copy user ID"
+                                  onClick={(event) => handleCopyUserId(event, u._id)}
+                                  className="rounded p-1 text-stone-500 transition-colors hover:bg-stone-100 hover:text-[#0F2926]"
+                                >
+                                  {userIdCopyFeedback?.userId === u._id && !userIdCopyFeedback.error ? (
+                                    <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                                  ) : (
+                                    <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                                  )}
+                                </button>
+                                {userIdCopyFeedback?.userId === u._id && (
+                                  <span
+                                    role={userIdCopyFeedback.error ? 'alert' : 'status'}
+                                    className={userIdCopyFeedback.error ? 'text-red-700' : 'text-emerald-700'}
+                                  >
+                                    {userIdCopyFeedback.message}
+                                  </span>
+                                )}
+                              </div>
+                            </td>
                             <td className="px-5 py-3.5 text-xs text-stone-600">{u.email}</td>
                             <td className="px-5 py-3.5">
                               <select
                                 value={u.role}
-                                onChange={(e) => handleRoleUpdate(u._id, e.target.value as UserRole, u.assignedResortId?._id || null)}
+                                onChange={(event) =>
+                                  handleRoleUpdate(
+                                    u._id,
+                                    event.target.value as UserRole,
+                                    u.assignedResortId?._id || null
+                                  )
+                                }
                                 className="rounded-lg border border-stone-300 bg-[#FAF8F5] px-2.5 py-1 text-xs font-semibold capitalize"
                               >
-                                {adminUserRoles.map((role) => <option key={role} value={role}>{role}</option>)}
+                                <option value="guest">guest</option>
+                                <option value="staff">staff</option>
+                                <option value="manager">manager</option>
+                                <option value="admin">admin</option>
                               </select>
                             </td>
                             <td className="px-5 py-3.5">
-                              <span className={`inline-flex rounded-full px-2.5 py-1 text-[11px] font-semibold ${u.isActive ? 'bg-emerald-50 text-emerald-800' : 'bg-red-50 text-red-800'}`}>
-                                {u.isActive ? 'Active' : 'Suspended'}
-                              </span>
+                              <StatusBadge status={getAdminUserStatus(u.isActive)} />
                             </td>
                             <td className="px-5 py-3.5">
                               <select
                                 value={u.assignedResortId?._id || ''}
-                                onChange={(e) => handleRoleUpdate(u._id, u.role, e.target.value || null)}
+                                onChange={(event) =>
+                                  handleRoleUpdate(u._id, u.role, event.target.value || null)
+                                }
                                 className="rounded-lg border border-stone-300 bg-white px-2.5 py-1 text-xs"
                               >
                                 <option value="">All / Portfolio</option>
-                                {data.resorts.map((r) => <option key={r._id} value={r._id}>{r.name}</option>)}
+                                {data.resorts.map((resort) => (
+                                  <option key={resort._id} value={resort._id}>{resort.name}</option>
+                                ))}
                               </select>
                             </td>
                           </tr>
@@ -575,6 +657,7 @@ export function AdminDashboard() {
                     </table>
                   )}
                 </div>
+
                 {userPageData && userPageData.pagination.totalPages > 0 && (
                   <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-stone-200 bg-white px-4 py-3">
                     <button
@@ -582,14 +665,20 @@ export function AdminDashboard() {
                       onClick={() => setUserPage((page) => Math.max(1, page - 1))}
                       disabled={userPage <= 1 || userPageLoading}
                       className="rounded-lg border border-stone-300 px-3 py-2 text-sm font-semibold text-stone-700 disabled:cursor-not-allowed disabled:opacity-50"
-                    >Previous</button>
-                    <span className="text-sm text-stone-600">Page {userPageData.pagination.page} of {userPageData.pagination.totalPages}</span>
+                    >
+                      Previous
+                    </button>
+                    <span className="text-sm text-stone-600">
+                      Page {userPageData.pagination.page} of {userPageData.pagination.totalPages}
+                    </span>
                     <button
                       type="button"
                       onClick={() => setUserPage((page) => page + 1)}
                       disabled={userPage >= userPageData.pagination.totalPages || userPageLoading}
                       className="rounded-lg border border-stone-300 px-3 py-2 text-sm font-semibold text-stone-700 disabled:cursor-not-allowed disabled:opacity-50"
-                    >Next</button>
+                    >
+                      Next
+                    </button>
                   </div>
                 )}
               </div>
@@ -612,7 +701,30 @@ export function AdminDashboard() {
                     {data.recentBookings.map((b) => (
                       <tr key={b._id}>
                         <td className="px-5 py-3.5 font-mono text-xs font-bold text-[#9E7840]">
-                          {b.bookingCode}
+                          <span className="inline-flex items-center gap-1.5">
+                            {b.bookingCode}
+                            <button
+                              type="button"
+                              aria-label={`Copy booking reference ${b.bookingCode}`}
+                              title="Copy booking reference"
+                              onClick={(event) => handleCopyBookingReference(event, b._id, b.bookingCode)}
+                              className="rounded p-1 text-stone-500 transition-colors hover:bg-stone-100 hover:text-[#0F2926]"
+                            >
+                              {copyFeedback?.bookingId === b._id && !copyFeedback.error ? (
+                                <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                              ) : (
+                                <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                              )}
+                            </button>
+                            {copyFeedback?.bookingId === b._id && (
+                              <span
+                                role={copyFeedback.error ? 'alert' : 'status'}
+                                className={`font-sans text-[11px] font-medium ${copyFeedback.error ? 'text-red-700' : 'text-emerald-700'}`}
+                              >
+                                {copyFeedback.message}
+                              </span>
+                            )}
+                          </span>
                         </td>
                         <td className="px-5 py-3.5 text-xs font-semibold text-[#0F2926]">
                           {b.resortId?.name}

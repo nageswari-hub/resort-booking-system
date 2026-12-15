@@ -16,12 +16,30 @@ import { apiRequest } from '../lib/api';
 import { formatCurrencyExact, formatDateShort } from '../lib/format';
 import { Booking, ServiceRequestItem } from '../types';
 
+const SERVICE_REQUEST_STEPS = [
+  { status: 'open', label: 'Open' },
+  { status: 'in_progress', label: 'In progress' },
+  { status: 'resolved', label: 'Resolved' },
+] as const;
+
 export function GuestDashboard() {
-  const { user } = useAuth();
+  const { user, updateProfile } = useAuth();
   const [bookings, setBookings] = useState<Booking[]>([]);
   const [requests, setRequests] = useState<ServiceRequestItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [specialRequestDrafts, setSpecialRequestDrafts] = useState<Record<string, string>>({});
+  const [savingRequestId, setSavingRequestId] = useState<string | null>(null);
+  const [reservationFeedback, setReservationFeedback] = useState<
+    Record<string, { type: 'success' | 'error'; message: string } | null>
+  >({});
+  const [profileFullName, setProfileFullName] = useState(user?.fullName || '');
+  const [profilePhone, setProfilePhone] = useState(user?.phone || '');
+  const [savingProfile, setSavingProfile] = useState(false);
+  const [profileFeedback, setProfileFeedback] = useState<{
+    type: 'success' | 'error';
+    message: string;
+  } | null>(null);
 
   // Concierge Request Form state
   const [activeBookingId, setActiveBookingId] = useState('');
@@ -40,6 +58,11 @@ export function GuestDashboard() {
       ]);
       setBookings(bRes.bookings);
       setRequests(rRes.requests);
+      setSpecialRequestDrafts(
+        Object.fromEntries(
+          bRes.bookings.map((booking) => [booking._id, booking.specialRequests || ''])
+        )
+      );
       const firstActive = bRes.bookings.find((b) => b.status !== 'cancelled');
       if (firstActive && !activeBookingId) {
         setActiveBookingId(firstActive._id);
@@ -54,6 +77,68 @@ export function GuestDashboard() {
   useEffect(() => {
     loadData();
   }, []);
+
+  useEffect(() => {
+    setProfileFullName(user?.fullName || '');
+    setProfilePhone(user?.phone || '');
+  }, [user?.id, user?.fullName, user?.phone]);
+
+  const handleUpdateProfile = async (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    setSavingProfile(true);
+    setProfileFeedback(null);
+    try {
+      const updatedUser = await updateProfile(profileFullName.trim(), profilePhone.trim());
+      setProfileFullName(updatedUser.fullName);
+      setProfilePhone(updatedUser.phone || '');
+      setProfileFeedback({ type: 'success', message: 'Your profile has been updated.' });
+    } catch (err) {
+      setProfileFeedback({
+        type: 'error',
+        message: err instanceof Error ? err.message : 'Could not update your profile.',
+      });
+    } finally {
+      setSavingProfile(false);
+    }
+  };
+
+  const handleSaveSpecialRequests = async (
+    e: React.FormEvent<HTMLFormElement>,
+    bookingId: string
+  ) => {
+    e.preventDefault();
+    setSavingRequestId(bookingId);
+    setReservationFeedback((current) => ({ ...current, [bookingId]: null }));
+    try {
+      const { booking } = await apiRequest<{
+        booking: { _id: string; specialRequests?: string };
+      }>(`/bookings/${bookingId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ specialRequests: specialRequestDrafts[bookingId] ?? '' }),
+      });
+      const savedRequests = booking.specialRequests || '';
+      setBookings((current) =>
+        current.map((item) =>
+          item._id === bookingId ? { ...item, specialRequests: savedRequests } : item
+        )
+      );
+      setSpecialRequestDrafts((current) => ({ ...current, [bookingId]: savedRequests }));
+      setReservationFeedback((current) => ({
+        ...current,
+        [bookingId]: { type: 'success', message: 'Reservation notes saved.' },
+      }));
+    } catch (err) {
+      setReservationFeedback((current) => ({
+        ...current,
+        [bookingId]: {
+          type: 'error',
+          message: err instanceof Error ? err.message : 'Could not save reservation notes.',
+        },
+      }));
+    } finally {
+      setSavingRequestId(null);
+    }
+  };
 
   const handleCancelBooking = async (bookingId: string) => {
     if (!confirm('Cancel this reservation and process a full refund?')) return;
@@ -113,6 +198,70 @@ export function GuestDashboard() {
         </Link>
       }
     >
+      <section className="mb-8 rounded-3xl border border-stone-200 bg-white p-6 shadow-xs">
+        <h2 className="font-serif-display text-xl font-bold text-[#0F2926]">Your Profile</h2>
+        <p className="mt-1 text-xs text-stone-600">
+          Update the name and phone number on your account.
+        </p>
+        <form
+          onSubmit={handleUpdateProfile}
+          className="mt-4 grid gap-4 sm:grid-cols-[1fr_1fr_auto] sm:items-end"
+        >
+          <div>
+            <label
+              htmlFor="guest-profile-name"
+              className="block text-xs font-semibold uppercase tracking-wider text-stone-500"
+            >
+              Full name
+            </label>
+            <input
+              id="guest-profile-name"
+              type="text"
+              required
+              minLength={2}
+              maxLength={100}
+              value={profileFullName}
+              onChange={(e) => setProfileFullName(e.target.value)}
+              className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2 text-sm focus:border-[#0F2926] focus:outline-none"
+            />
+          </div>
+          <div>
+            <label
+              htmlFor="guest-profile-phone"
+              className="block text-xs font-semibold uppercase tracking-wider text-stone-500"
+            >
+              Phone
+            </label>
+            <input
+              id="guest-profile-phone"
+              type="tel"
+              maxLength={30}
+              value={profilePhone}
+              onChange={(e) => setProfilePhone(e.target.value)}
+              className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2 text-sm focus:border-[#0F2926] focus:outline-none"
+            />
+          </div>
+          <button
+            type="submit"
+            disabled={savingProfile}
+            className="rounded-full bg-[#0F2926] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#173D38] disabled:opacity-50"
+          >
+            {savingProfile ? 'Saving...' : 'Save Profile'}
+          </button>
+        </form>
+        {profileFeedback && (
+          <p
+            role={profileFeedback.type === 'error' ? 'alert' : 'status'}
+            aria-live="polite"
+            className={`mt-3 text-sm ${
+              profileFeedback.type === 'error' ? 'text-rose-700' : 'text-emerald-700'
+            }`}
+          >
+            {profileFeedback.message}
+          </p>
+        )}
+      </section>
+
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <KpiCard
           label="Active & Upcoming Stays"
@@ -232,10 +381,64 @@ export function GuestDashboard() {
                   </div>
                 )}
 
-                {b.specialRequests && (
-                  <p className="mt-2.5 text-xs italic text-stone-500">
-                    Note: &ldquo;{b.specialRequests}&rdquo;
-                  </p>
+                {['confirmed', 'checked_in'].includes(b.status) ? (
+                  <form
+                    onSubmit={(e) => handleSaveSpecialRequests(e, b._id)}
+                    className="mt-4 border-t border-stone-100 pt-3"
+                  >
+                    <label
+                      htmlFor={`special-requests-${b._id}`}
+                      className="block text-xs font-semibold uppercase tracking-wider text-stone-500"
+                    >
+                      Special requests / arrival notes
+                    </label>
+                    <textarea
+                      id={`special-requests-${b._id}`}
+                      rows={2}
+                      maxLength={500}
+                      disabled={savingRequestId !== null}
+                      value={specialRequestDrafts[b._id] ?? ''}
+                      onChange={(e) => {
+                        setSpecialRequestDrafts((current) => ({
+                          ...current,
+                          [b._id]: e.target.value,
+                        }));
+                        setReservationFeedback((current) => ({ ...current, [b._id]: null }));
+                      }}
+                      className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2 text-sm focus:border-[#0F2926] focus:outline-none disabled:bg-stone-100"
+                    />
+                    <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-xs text-stone-500">
+                        {specialRequestDrafts[b._id]?.length ?? 0}/500 characters
+                      </p>
+                      <button
+                        type="submit"
+                        disabled={savingRequestId !== null}
+                        className="rounded-full bg-[#0F2926] px-4 py-2 text-xs font-semibold text-white hover:bg-[#173D38] disabled:opacity-50"
+                      >
+                        {savingRequestId === b._id ? 'Saving...' : 'Save notes'}
+                      </button>
+                    </div>
+                    {reservationFeedback[b._id] && (
+                      <p
+                        role={reservationFeedback[b._id]?.type === 'error' ? 'alert' : 'status'}
+                        aria-live="polite"
+                        className={`mt-2 text-xs ${
+                          reservationFeedback[b._id]?.type === 'error'
+                            ? 'text-rose-700'
+                            : 'text-emerald-700'
+                        }`}
+                      >
+                        {reservationFeedback[b._id]?.message}
+                      </p>
+                    )}
+                  </form>
+                ) : (
+                  b.specialRequests && (
+                    <p className="mt-2.5 text-xs italic text-stone-500">
+                      Note: &ldquo;{b.specialRequests}&rdquo;
+                    </p>
+                  )
                 )}
 
                 {b.status === 'confirmed' && (
@@ -365,21 +568,69 @@ export function GuestDashboard() {
               {requests.length === 0 ? (
                 <p className="text-xs text-stone-500">No service requests submitted yet.</p>
               ) : (
-                requests.map((r) => (
-                  <div
-                    key={r._id}
-                    className="rounded-2xl border border-stone-200 bg-[#FAF8F5] p-3.5"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[11px] font-semibold uppercase tracking-wider text-[#9E7840]">
-                        {r.category} • {r.bookingId?.bookingCode}
-                      </span>
-                      <StatusBadge status={r.status} />
+                requests.map((r) => {
+                  const currentStep = SERVICE_REQUEST_STEPS.findIndex(
+                    (step) => step.status === r.status
+                  );
+
+                  return (
+                    <div
+                      key={r._id}
+                      className="rounded-2xl border border-stone-200 bg-[#FAF8F5] p-3.5"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <span className="text-[11px] font-semibold uppercase tracking-wider text-[#9E7840]">
+                            {r.category}
+                          </span>
+                          <StatusBadge status={r.priority} />
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <StatusBadge status={r.status} />
+                          <time
+                            dateTime={r.createdAt}
+                            className="text-[11px] text-stone-500"
+                          >
+                            Requested {formatDateShort(r.createdAt)}
+                          </time>
+                        </div>
+                      </div>
+                      <p className="mt-1 text-sm font-semibold text-[#0F2926]">{r.title}</p>
+                      {r.notes && <p className="mt-0.5 text-xs text-stone-600">{r.notes}</p>}
+                      <p className="mt-1 text-[11px] text-stone-500">
+                        Reservation:{' '}
+                        <span className="font-medium text-stone-700">
+                          {r.bookingId?.bookingCode || 'Unavailable'}
+                        </span>
+                      </p>
+                      <ol
+                        aria-label={`Request progress: ${r.status.replace(/_/g, ' ')}`}
+                        className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-stone-200 pt-2"
+                      >
+                        {SERVICE_REQUEST_STEPS.map((step, index) => (
+                          <li
+                            key={step.status}
+                            aria-current={index === currentStep ? 'step' : undefined}
+                            className={`flex items-center gap-1.5 text-[11px] ${
+                              index === currentStep
+                                ? 'font-semibold text-[#0F2926]'
+                                : index < currentStep
+                                  ? 'text-emerald-700'
+                                  : 'text-stone-400'
+                            }`}
+                          >
+                            <span
+                              className={`h-2 w-2 rounded-full ${
+                                index <= currentStep ? 'bg-emerald-600' : 'bg-stone-300'
+                              }`}
+                            />
+                            {step.label}
+                          </li>
+                        ))}
+                      </ol>
                     </div>
-                    <p className="mt-1 text-sm font-semibold text-[#0F2926]">{r.title}</p>
-                    {r.notes && <p className="mt-0.5 text-xs text-stone-600">{r.notes}</p>}
-                  </div>
-                ))
+                  );
+                })
               )}
             </div>
           </div>

@@ -16,6 +16,12 @@ import {
   ArrowLeft,
   UserPlus,
   Flag,
+  Edit2,
+  Save,
+  Layers,
+  Building2,
+  AlertCircle,
+  Loader2,
 } from 'lucide-react';
 import { DashboardShell } from '../components/DashboardShell';
 import { KpiCard } from '../components/KpiCard';
@@ -44,6 +50,8 @@ interface StaffOverview {
     ticketAssignee: string;
     ticketPriority: string;
     ticketStatus: string;
+    roomStatus: string;
+    roomFloor: string;
   };
 }
 
@@ -54,6 +62,125 @@ interface FilterState {
   ticketAssignee: string;
   ticketPriority: string;
   ticketStatus: string;
+  roomStatus: string;
+  roomFloor: string;
+}
+
+interface RoomCardProps {
+  room: RoomUnit;
+  onStatusChange: (roomId: string, status: RoomUnit['housekeepingStatus']) => void;
+  onNotesChange: (roomId: string, notes: string) => void;
+}
+
+function RoomCard({ room, onStatusChange, onNotesChange }: RoomCardProps) {
+  const [editingNotes, setEditingNotes] = useState(false);
+  const [notesInput, setNotesInput] = useState(room.notes || '');
+
+  const handleSaveNotes = () => {
+    onNotesChange(room._id, notesInput);
+    setEditingNotes(false);
+  };
+
+  const handleCancelNotes = () => {
+    setNotesInput(room.notes || '');
+    setEditingNotes(false);
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      handleSaveNotes();
+    } else if (e.key === 'Escape') {
+      handleCancelNotes();
+    }
+  };
+
+  return (
+    <div className="rounded-2xl border border-stone-200 bg-white p-5 shadow-xs">
+      <div className="flex items-start justify-between">
+        <div>
+          <span className="text-xs font-semibold uppercase tracking-wider text-stone-400">
+            Floor {room.floor}
+          </span>
+          <h3 className="text-lg font-bold text-[#0F2926]">Room {room.roomNumber}</h3>
+          <p className="text-xs text-stone-600">{room.roomTypeId?.name}</p>
+        </div>
+        <StatusBadge status={room.housekeepingStatus} />
+      </div>
+
+      {/* Notes Section */}
+      <div className="mt-4 border-t border-stone-100 pt-3">
+        {editingNotes ? (
+          <div className="flex flex-col gap-2">
+            <textarea
+              value={notesInput}
+              onChange={(e) => setNotesInput(e.target.value)}
+              onKeyDown={handleKeyDown}
+              onBlur={handleSaveNotes}
+              autoFocus
+              maxLength={300}
+              rows={2}
+              className="w-full px-3 py-2 text-sm border border-stone-300 rounded-lg bg-white text-[#0F2926] placeholder-stone-400 focus:outline-none focus:ring-2 focus:ring-[#9E7840] focus:border-transparent resize-none"
+              placeholder="Add housekeeping notes..."
+            />
+            <div className="flex items-center gap-2">
+              <button
+                onClick={handleSaveNotes}
+                className="inline-flex items-center gap-1.5 rounded-full bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800 cursor-pointer"
+              >
+                <Save className="h-3.5 w-3.5" />
+                Save
+              </button>
+              <button
+                onClick={handleCancelNotes}
+                className="inline-flex items-center gap-1.5 rounded-full border border-stone-300 bg-white px-3 py-1.5 text-xs font-semibold text-stone-700 hover:bg-stone-100 transition-colors cursor-pointer"
+              >
+                <X className="h-3.5 w-3.5" />
+                Cancel
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="flex items-center justify-between">
+            <div className="flex-1 min-w-0">
+              {room.notes ? (
+                <p className="text-sm text-stone-700 line-clamp-2">{room.notes}</p>
+              ) : (
+                <p className="text-sm text-stone-400 italic">No notes</p>
+              )}
+            </div>
+            <button
+              onClick={() => {
+                setNotesInput(room.notes || '');
+                setEditingNotes(true);
+              }}
+              className="ml-3 inline-flex items-center justify-center rounded-full p-1.5 text-stone-400 hover:text-[#0F2926] hover:bg-stone-100 transition-colors cursor-pointer"
+              aria-label="Edit notes"
+            >
+              <Edit2 className="h-4 w-4" />
+            </button>
+          </div>
+        )}
+      </div>
+
+      <div className="mt-4 flex flex-wrap gap-1.5 border-t border-stone-100 pt-3">
+        {(['available', 'cleaning', 'dirty', 'maintenance'] as const).map((status) => (
+          <button
+            key={status}
+            onClick={() => onStatusChange(room._id, status)}
+            disabled={room.housekeepingStatus === status}
+            className={`rounded-full px-2.5 py-1 text-[11px] font-semibold capitalize transition-colors cursor-pointer ${
+              room.housekeepingStatus === status
+                ? 'bg-[#0F2926] text-white'
+                : 'bg-[#FAF8F5] text-stone-600 hover:bg-stone-200 disabled:opacity-50 disabled:cursor-not-allowed'
+            }`}
+          >
+            {status}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
 }
 
 export function StaffDashboard() {
@@ -68,7 +195,14 @@ export function StaffDashboard() {
     ticketAssignee: '',
     ticketPriority: '',
     ticketStatus: '',
+    roomStatus: '',
+    roomFloor: '',
   });
+
+  // Confirmation dialog state
+  const [pendingCheckIn, setPendingCheckIn] = useState<Booking | null>(null);
+  const [pendingCheckOut, setPendingCheckOut] = useState<Booking | null>(null);
+  const [actionLoading, setActionLoading] = useState<string | null>(null);
 
   const buildQueryString = (resortId = selectedResortId) => {
     const params = new URLSearchParams();
@@ -79,6 +213,8 @@ export function StaffDashboard() {
     if (filters.ticketAssignee) params.set('ticketAssignee', filters.ticketAssignee);
     if (filters.ticketPriority) params.set('ticketPriority', filters.ticketPriority);
     if (filters.ticketStatus) params.set('ticketStatus', filters.ticketStatus);
+    if (filters.roomStatus) params.set('roomStatus', filters.roomStatus);
+    if (filters.roomFloor) params.set('roomFloor', filters.roomFloor);
     return params.toString() ? `?${params.toString()}` : '';
   };
 
@@ -93,14 +229,17 @@ export function StaffDashboard() {
       }
       // Sync filters with server response
       if (res.appliedFilters) {
-        setFilters({
-          search: res.appliedFilters.search || '',
-          status: res.appliedFilters.status || '',
-          view: res.appliedFilters.view || '',
-          ticketAssignee: res.appliedFilters.ticketAssignee || '',
-          ticketPriority: res.appliedFilters.ticketPriority || '',
-          ticketStatus: res.appliedFilters.ticketStatus || '',
-        });
+        setFilters((prev) => ({
+          ...prev,
+          search: res.appliedFilters!.search || '',
+          status: res.appliedFilters!.status || '',
+          view: res.appliedFilters!.view || '',
+          ticketAssignee: res.appliedFilters!.ticketAssignee || '',
+          ticketPriority: res.appliedFilters!.ticketPriority || '',
+          ticketStatus: res.appliedFilters!.ticketStatus || '',
+          roomStatus: res.appliedFilters!.roomStatus || '',
+          roomFloor: res.appliedFilters!.roomFloor || '',
+        }));
       }
     } finally {
       setLoading(false);
@@ -113,25 +252,64 @@ export function StaffDashboard() {
   };
 
   const clearFilters = () => {
-    setFilters({ search: '', status: '', view: '', ticketAssignee: '', ticketPriority: '', ticketStatus: '' });
+    setFilters({ search: '', status: '', view: '', ticketAssignee: '', ticketPriority: '', ticketStatus: '', roomStatus: '', roomFloor: '' });
+    loadOverview();
+  };
+
+  const clearRoomFilters = () => {
+    setFilters((prev) => ({ ...prev, roomStatus: '', roomFloor: '' }));
     loadOverview();
   };
 
   const hasActiveFilters = filters.search || filters.status || filters.view;
   const hasActiveTicketFilters = filters.ticketAssignee || filters.ticketPriority || filters.ticketStatus;
+  const hasActiveRoomFilters = filters.roomStatus || filters.roomFloor;
 
   useEffect(() => {
     loadOverview();
   }, []);
 
-  const handleCheckIn = async (bookingId: string) => {
-    await apiRequest(`/staff/bookings/${bookingId}/check-in`, { method: 'POST' });
-    await loadOverview();
+  const handleCheckIn = (booking: Booking) => {
+    setPendingCheckIn(booking);
   };
 
-  const handleCheckOut = async (bookingId: string) => {
-    await apiRequest(`/staff/bookings/${bookingId}/check-out`, { method: 'POST' });
-    await loadOverview();
+  const handleCheckOut = (booking: Booking) => {
+    setPendingCheckOut(booking);
+  };
+
+  const confirmCheckIn = async () => {
+    if (!pendingCheckIn) return;
+    setActionLoading(`check-in-${pendingCheckIn._id}`);
+    try {
+      await apiRequest(`/staff/bookings/${pendingCheckIn._id}/check-in`, { method: 'POST' });
+      setPendingCheckIn(null);
+      await loadOverview();
+    } catch (error) {
+      setPendingCheckIn(null);
+      throw error;
+    } finally {
+      setActionLoading(null);
+    }
+  };
+
+  const confirmCheckOut = async () => {
+    if (!pendingCheckOut) return;
+    setActionLoading(`check-out-${pendingCheckOut._id}`);
+    try {
+      await apiRequest(`/staff/bookings/${pendingCheckOut._id}/check-out`, { method: 'POST' });
+      setPendingCheckOut(null);
+      await loadOverview();
+    } catch (error) {
+      setPendingCheckOut(null);
+      throw error;
+    } finally {
+      setActionLoading(null);
+    }
+  };
+
+  const cancelAction = () => {
+    setPendingCheckIn(null);
+    setPendingCheckOut(null);
   };
 
   const handleRoomStatus = async (
@@ -141,6 +319,14 @@ export function StaffDashboard() {
     await apiRequest(`/staff/rooms/${roomId}/status`, {
       method: 'PATCH',
       body: JSON.stringify({ housekeepingStatus }),
+    });
+    await loadOverview();
+  };
+
+  const handleRoomNotes = async (roomId: string, notes: string) => {
+    await apiRequest(`/staff/rooms/${roomId}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify({ notes }),
     });
     await loadOverview();
   };
@@ -413,6 +599,68 @@ export function StaffDashboard() {
         </div>
       )}
 
+      {/* Room Filters - only show on rooms tab */}
+      {tab === 'rooms' && data && (
+        <div className="mt-4 flex flex-col sm:flex-row gap-3 items-start sm:items-center">
+          {/* Room Status Filter */}
+          <div className="relative w-full sm:w-48">
+            <Layers className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-stone-400" />
+            <select
+              value={filters.roomStatus}
+              onChange={(e) => handleFilterChange('roomStatus', e.target.value)}
+              className="w-full appearance-none pl-9 pr-8 py-2 text-sm border border-stone-300 rounded-full bg-white text-[#0F2926] focus:outline-none focus:ring-2 focus:ring-[#9E7840] focus:border-transparent cursor-pointer"
+            >
+              <option value="">All Statuses</option>
+              <option value="available">Available</option>
+              <option value="occupied">Occupied</option>
+              <option value="dirty">Dirty</option>
+              <option value="cleaning">Cleaning</option>
+              <option value="maintenance">Maintenance</option>
+            </select>
+            <span className="absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none text-stone-400">
+              <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+              </svg>
+            </span>
+          </div>
+
+          {/* Floor Filter */}
+          <div className="relative w-full sm:w-40">
+            <Building2 className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-stone-400" />
+            <select
+              value={filters.roomFloor}
+              onChange={(e) => handleFilterChange('roomFloor', e.target.value)}
+              className="w-full appearance-none pl-9 pr-8 py-2 text-sm border border-stone-300 rounded-full bg-white text-[#0F2926] focus:outline-none focus:ring-2 focus:ring-[#9E7840] focus:border-transparent cursor-pointer"
+            >
+              <option value="">All Floors</option>
+              {Array.from(new Set(data.rooms.map((r) => r.floor)))
+                .sort((a, b) => a - b)
+                .map((floor) => (
+                  <option key={floor} value={String(floor)}>
+                    Floor {floor}
+                  </option>
+                ))}
+            </select>
+            <span className="absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none text-stone-400">
+              <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+              </svg>
+            </span>
+          </div>
+
+          {/* Clear Filters */}
+          {hasActiveRoomFilters && (
+            <button
+              onClick={clearRoomFilters}
+              className="inline-flex items-center gap-1.5 rounded-full border border-stone-300 bg-white px-3 py-1.5 text-xs font-semibold text-stone-700 hover:bg-stone-100 transition-colors cursor-pointer"
+            >
+              <X className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Clear</span>
+            </button>
+          )}
+        </div>
+      )}
+
       {loading && !data ? (
         <div className="mt-6 h-64 animate-pulse rounded-3xl bg-stone-200/70" />
       ) : tab === 'desk' ? (
@@ -475,7 +723,7 @@ export function StaffDashboard() {
                       <td className="px-5 py-4 text-right">
                         {b.status === 'confirmed' && (
                           <button
-                            onClick={() => handleCheckIn(b._id)}
+                            onClick={() => handleCheckIn(b)}
                             className="inline-flex items-center gap-1.5 rounded-full bg-emerald-700 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800 cursor-pointer"
                           >
                             <LogIn className="h-3.5 w-3.5" />
@@ -484,7 +732,7 @@ export function StaffDashboard() {
                         )}
                         {b.status === 'checked_in' && (
                           <button
-                            onClick={() => handleCheckOut(b._id)}
+                            onClick={() => handleCheckOut(b)}
                             className="inline-flex items-center gap-1.5 rounded-full bg-[#0F2926] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#173D38] cursor-pointer"
                           >
                             <LogOut className="h-3.5 w-3.5" />
@@ -505,38 +753,12 @@ export function StaffDashboard() {
       ) : tab === 'rooms' ? (
         <div className="mt-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {rooms.map((room) => (
-            <div
+            <RoomCard
               key={room._id}
-              className="rounded-2xl border border-stone-200 bg-white p-5 shadow-xs"
-            >
-              <div className="flex items-start justify-between">
-                <div>
-                  <span className="text-xs font-semibold uppercase tracking-wider text-stone-400">
-                    Floor {room.floor}
-                  </span>
-                  <h3 className="text-lg font-bold text-[#0F2926]">Room {room.roomNumber}</h3>
-                  <p className="text-xs text-stone-600">{room.roomTypeId?.name}</p>
-                </div>
-                <StatusBadge status={room.housekeepingStatus} />
-              </div>
-
-              <div className="mt-4 flex flex-wrap gap-1.5 border-t border-stone-100 pt-3">
-                {(['available', 'cleaning', 'dirty', 'maintenance'] as const).map((status) => (
-                  <button
-                    key={status}
-                    onClick={() => handleRoomStatus(room._id, status)}
-                    disabled={room.housekeepingStatus === status}
-                    className={`rounded-full px-2.5 py-1 text-[11px] font-semibold capitalize transition-colors cursor-pointer ${
-                      room.housekeepingStatus === status
-                        ? 'bg-[#0F2926] text-white'
-                        : 'bg-[#FAF8F5] text-stone-600 hover:bg-stone-200'
-                    }`}
-                  >
-                    {status}
-                  </button>
-                ))}
-              </div>
-            </div>
+              room={room}
+              onStatusChange={handleRoomStatus}
+              onNotesChange={handleRoomNotes}
+            />
           ))}
         </div>
       ) : (
@@ -622,6 +844,142 @@ export function StaffDashboard() {
               </div>
             </div>
           ))}
+        </div>
+      )}
+
+      {/* Check-in Confirmation Dialog */}
+      {pendingCheckIn && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40">
+          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl">
+            <div className="flex items-center justify-between">
+              <h3 className="text-lg font-semibold text-[#0F2926]">Confirm Check-In</h3>
+              <button onClick={cancelAction} className="text-stone-400 hover:text-stone-600">
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <div className="mt-4 space-y-3 text-sm">
+              <div className="flex justify-between">
+                <span className="text-stone-500">Booking Code</span>
+                <span className="font-mono font-bold text-[#9E7840]">{pendingCheckIn.bookingCode}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-stone-500">Guest</span>
+                <span className="font-semibold text-[#0F2926] text-right max-w-[60%] text-ellipsis overflow-hidden">
+                  {pendingCheckIn.guestId && typeof pendingCheckIn.guestId === 'object' ? pendingCheckIn.guestId.fullName : 'Guest'}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-stone-500">Room</span>
+                <span className="font-medium text-stone-800 text-right">
+                  {pendingCheckIn.roomId && typeof pendingCheckIn.roomId === 'object' ? `Unit ${pendingCheckIn.roomId.roomNumber}` : 'N/A'}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-stone-500">Room Type</span>
+                <span className="text-stone-600 text-right">
+                  {pendingCheckIn.roomTypeId && typeof pendingCheckIn.roomTypeId === 'object' ? pendingCheckIn.roomTypeId.name : 'N/A'}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-stone-500">Stay</span>
+                <span className="text-stone-600 text-right">
+                  {formatDateShort(pendingCheckIn.checkIn)} → {formatDateShort(pendingCheckIn.checkOut)} ({pendingCheckIn.nights}n)
+                </span>
+              </div>
+            </div>
+            <div className="mt-5 flex gap-3">
+              <button
+                onClick={cancelAction}
+                className="flex-1 rounded-full border border-stone-300 bg-white px-4 py-2 text-sm font-semibold text-stone-700 hover:bg-stone-100"
+              >
+                Cancel
+              </button>
+              <button
+                onClick={confirmCheckIn}
+                disabled={actionLoading === `check-in-${pendingCheckIn._id}`}
+                className="flex-1 rounded-full bg-emerald-700 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-800 disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                {actionLoading === `check-in-${pendingCheckIn._id}` ? (
+                  <span className="flex items-center justify-center gap-2">
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    Checking in...
+                  </span>
+                ) : (
+                  'Confirm Check-In'
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Check-out Confirmation Dialog */}
+      {pendingCheckOut && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40">
+          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl">
+            <div className="flex items-center justify-between">
+              <h3 className="text-lg font-semibold text-[#0F2926]">Confirm Check-Out</h3>
+              <button onClick={cancelAction} className="text-stone-400 hover:text-stone-600">
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <div className="mt-4 space-y-3 text-sm">
+              <div className="flex justify-between">
+                <span className="text-stone-500">Booking Code</span>
+                <span className="font-mono font-bold text-[#9E7840]">{pendingCheckOut.bookingCode}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-stone-500">Guest</span>
+                <span className="font-semibold text-[#0F2926] text-right max-w-[60%] text-ellipsis overflow-hidden">
+                  {pendingCheckOut.guestId && typeof pendingCheckOut.guestId === 'object' ? pendingCheckOut.guestId.fullName : 'Guest'}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-stone-500">Room</span>
+                <span className="font-medium text-stone-800 text-right">
+                  {pendingCheckOut.roomId && typeof pendingCheckOut.roomId === 'object' ? `Unit ${pendingCheckOut.roomId.roomNumber}` : 'N/A'}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-stone-500">Room Type</span>
+                <span className="text-stone-600 text-right">
+                  {pendingCheckOut.roomTypeId && typeof pendingCheckOut.roomTypeId === 'object' ? pendingCheckOut.roomTypeId.name : 'N/A'}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-stone-500">Stay</span>
+                <span className="text-stone-600 text-right">
+                  {formatDateShort(pendingCheckOut.checkIn)} → {formatDateShort(pendingCheckOut.checkOut)} ({pendingCheckOut.nights}n)
+                </span>
+              </div>
+              <div className="pt-2 border-t border-stone-100 flex items-center gap-2 text-amber-700">
+                <AlertCircle className="h-4 w-4 flex-shrink-0" />
+                <span className="text-xs">Room will be marked as <strong>dirty</strong> for housekeeping.</span>
+              </div>
+            </div>
+            <div className="mt-5 flex gap-3">
+              <button
+                onClick={cancelAction}
+                className="flex-1 rounded-full border border-stone-300 bg-white px-4 py-2 text-sm font-semibold text-stone-700 hover:bg-stone-100"
+              >
+                Cancel
+              </button>
+              <button
+                onClick={confirmCheckOut}
+                disabled={actionLoading === `check-out-${pendingCheckOut._id}`}
+                className="flex-1 rounded-full bg-[#0F2926] px-4 py-2 text-sm font-semibold text-white hover:bg-[#173D38] disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                {actionLoading === `check-out-${pendingCheckOut._id}` ? (
+                  <span className="flex items-center justify-center gap-2">
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    Checking out...
+                  </span>
+                ) : (
+                  'Confirm Check-Out'
+                )}
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </DashboardShell>
