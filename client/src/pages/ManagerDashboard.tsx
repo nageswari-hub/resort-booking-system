@@ -109,6 +109,17 @@ export function ManagerDashboard() {
   const [editError, setEditError] = useState('');
   const [editImageLoading, setEditImageLoading] = useState(false);
 
+  // Edit physical room modal
+  const [editingRoom, setEditingRoom] = useState<RoomUnit | null>(null);
+  const [editRoomNumber, setEditRoomNumber] = useState('');
+  const [editRoomFloor, setEditRoomFloor] = useState('1');
+  const [editRoomTypeId, setEditRoomTypeId] = useState('');
+  const [editRoomStatus, setEditRoomStatus] = useState<'available' | 'occupied' | 'dirty' | 'cleaning' | 'maintenance'>('available');
+  const [editRoomActive, setEditRoomActive] = useState(true);
+  const [editRoomNotes, setEditRoomNotes] = useState('');
+  const [editRoomSubmitting, setEditRoomSubmitting] = useState(false);
+  const [editRoomError, setEditRoomError] = useState('');
+
   const loadAnalytics = async (resortId = selectedResortId) => {
     setLoading(true);
     try {
@@ -1207,6 +1218,203 @@ export function ManagerDashboard() {
                   className="rounded-full bg-[#0F2926] px-5 py-2 text-xs font-semibold text-white hover:bg-[#173D38] disabled:opacity-50 cursor-pointer"
                 >
                   {editSubmitting ? 'Saving...' : 'Save Changes'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {editingRoom && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div className="w-full max-w-md rounded-3xl border border-stone-200 bg-white p-6 shadow-xl">
+            <div className="flex items-center justify-between border-b border-stone-200 pb-3">
+              <h3 className="font-serif-display text-xl font-bold text-[#0F2926]">
+                Edit Room {editingRoom.roomNumber}
+              </h3>
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingRoom(null);
+                  setEditRoomError('');
+                }}
+                className="rounded-full p-1 text-stone-500 hover:bg-stone-100 cursor-pointer"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                setEditRoomError('');
+                const trimmedNum = editRoomNumber.trim();
+                const parsedFloor = Number(editRoomFloor);
+                if (!trimmedNum) {
+                  setEditRoomError('Room number is required.');
+                  return;
+                }
+                if (!editRoomTypeId) {
+                  setEditRoomError('Room category is required.');
+                  return;
+                }
+                if (!Number.isInteger(parsedFloor) || parsedFloor < 1 || parsedFloor > 50) {
+                  setEditRoomError('Floor must be a whole number between 1 and 50.');
+                  return;
+                }
+
+                const origTypeId =
+                  typeof editingRoom.roomTypeId === 'object' && editingRoom.roomTypeId !== null
+                    ? editingRoom.roomTypeId._id
+                    : editingRoom.roomTypeId;
+                const importantChange =
+                  editRoomTypeId !== origTypeId ||
+                  (editingRoom.isActive !== false && !editRoomActive);
+                if (
+                  importantChange &&
+                  !window.confirm(
+                    'Changing room category or deactivating this room may affect availability. Continue?'
+                  )
+                ) {
+                  return;
+                }
+
+                setEditRoomSubmitting(true);
+                try {
+                  await apiRequest(`/manager/rooms/${editingRoom._id}`, {
+                    method: 'PATCH',
+                    body: JSON.stringify({
+                      roomNumber: trimmedNum,
+                      floor: parsedFloor,
+                      roomTypeId: editRoomTypeId,
+                      housekeepingStatus: editRoomStatus,
+                      isActive: editRoomActive,
+                      notes: editRoomNotes.trim(),
+                    }),
+                  });
+                  setRoomSuccess(`Room "${trimmedNum}" updated.`);
+                  setEditingRoom(null);
+                  await loadAnalytics(selectedResortId);
+                } catch (err) {
+                  setEditRoomError(err instanceof Error ? err.message : 'Failed to update room.');
+                } finally {
+                  setEditRoomSubmitting(false);
+                }
+              }}
+              className="mt-4 space-y-3"
+            >
+              {editRoomError && (
+                <div className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+                  {editRoomError}
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-[10px] font-semibold uppercase text-stone-500">
+                    Room Number
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={editRoomNumber}
+                    onChange={(e) => setEditRoomNumber(e.target.value)}
+                    className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-semibold uppercase text-stone-500">
+                    Floor (1-50)
+                  </label>
+                  <input
+                    type="number"
+                    required
+                    min={1}
+                    max={50}
+                    value={editRoomFloor}
+                    onChange={(e) => setEditRoomFloor(e.target.value)}
+                    className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2 text-xs"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[10px] font-semibold uppercase text-stone-500">
+                  Room Category
+                </label>
+                <select
+                  value={editRoomTypeId}
+                  onChange={(e) => setEditRoomTypeId(e.target.value)}
+                  className="mt-1 w-full rounded-xl border border-stone-300 px-2.5 py-2 text-xs"
+                >
+                  {data?.roomTypes.map((rt) => (
+                    <option key={rt._id} value={rt._id}>
+                      {rt.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-[10px] font-semibold uppercase text-stone-500">
+                  Room Status
+                </label>
+                <select
+                  value={editRoomStatus}
+                  onChange={(e) =>
+                    setEditRoomStatus(
+                      e.target.value as 'available' | 'occupied' | 'dirty' | 'cleaning' | 'maintenance'
+                    )
+                  }
+                  className="mt-1 w-full rounded-xl border border-stone-300 px-2.5 py-2 text-xs"
+                >
+                  <option value="available">Available</option>
+                  <option value="occupied">Occupied</option>
+                  <option value="dirty">Dirty</option>
+                  <option value="cleaning">Cleaning</option>
+                  <option value="maintenance">Maintenance</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-[10px] font-semibold uppercase text-stone-500">
+                  Notes / Description
+                </label>
+                <input
+                  type="text"
+                  value={editRoomNotes}
+                  onChange={(e) => setEditRoomNotes(e.target.value)}
+                  className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2 text-xs"
+                />
+              </div>
+
+              <label className="inline-flex items-center gap-2 text-xs font-medium text-stone-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={editRoomActive}
+                  onChange={(e) => setEditRoomActive(e.target.checked)}
+                  className="rounded border-stone-300 text-[#0F2926] focus:ring-[#0F2926]"
+                />
+                Active (available for guest bookings)
+              </label>
+
+              <div className="flex items-center justify-end gap-2 border-t border-stone-200 pt-4">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingRoom(null);
+                    setEditRoomError('');
+                  }}
+                  className="rounded-full border border-stone-300 px-4 py-2 text-xs font-semibold text-stone-700 hover:bg-stone-100 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={editRoomSubmitting}
+                  className="rounded-full bg-[#0F2926] px-5 py-2 text-xs font-semibold text-white hover:bg-[#173D38] disabled:opacity-50 cursor-pointer"
+                >
+                  {editRoomSubmitting ? 'Saving...' : 'Save Changes'}
                 </button>
               </div>
             </form>
