@@ -1472,4 +1472,46 @@ router.post(
   })
 );
 
+router.get(
+  '/room-qr-labels',
+  asyncHandler(async (req, res) => {
+    const requestedResortId = req.query.resortId as string | undefined;
+    if (
+      req.user?.role !== 'admin' &&
+      requestedResortId &&
+      req.user?.assignedResortId &&
+      requestedResortId !== req.user.assignedResortId
+    ) {
+      throw new AppError(403, 'You can only view QR labels for your assigned resort');
+    }
+    const resortId = getScopedResortId(req, requestedResortId);
+    if (!resortId) {
+      return res.json({ labels: [] });
+    }
+
+    const rooms = await Room.find({ resortId, isActive: { $ne: false } })
+      .populate('roomTypeId', 'name')
+      .sort({ roomNumber: 1 })
+      .lean();
+
+    const labels = rooms.map((r) => {
+      const idStr = r._id.toString();
+      const rtName =
+        r.roomTypeId && typeof r.roomTypeId === 'object' && 'name' in r.roomTypeId
+          ? String((r.roomTypeId as { name: string }).name)
+          : 'Category';
+      return {
+        roomId: idStr,
+        lookupCode: `AUR-${idStr.slice(-8).toUpperCase()}`,
+        qrPayload: `aurelia:room:${idStr}`,
+        roomNumber: r.roomNumber,
+        floor: r.floor,
+        roomTypeName: rtName,
+      };
+    });
+
+    res.json({ labels });
+  })
+);
+
 export default router;
