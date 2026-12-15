@@ -161,6 +161,104 @@ describe('Resort Booking Platform API', () => {
     expect(staffUpdate.status).toBe(403);
   });
 
+  it('lets guests edit special requests only on their own active reservations', async () => {
+    const { Booking } = await import('../models/Booking.js');
+    const confirmedBooking = await Booking.findOne({ bookingCode: 'AUR-77102B' });
+    const checkedInBooking = await Booking.findOne({ bookingCode: 'AUR-90421A' });
+    const checkedOutBooking = await Booking.findOne({ bookingCode: 'AUR-31984D' });
+    if (!confirmedBooking || !checkedInBooking || !checkedOutBooking) {
+      throw new Error('Expected seeded reservations for special-request tests.');
+    }
+
+    const originals = [
+      {
+        booking: confirmedBooking,
+        status: confirmedBooking.status,
+        specialRequests: confirmedBooking.specialRequests,
+      },
+      {
+        booking: checkedInBooking,
+        status: checkedInBooking.status,
+        specialRequests: checkedInBooking.specialRequests,
+      },
+    ];
+
+    try {
+      const confirmedUpdate = await request(app)
+        .patch(`/api/bookings/${confirmedBooking._id}`)
+        .set('Authorization', `Bearer ${guestToken}`)
+        .send({ specialRequests: 'Please prepare a quiet room.' });
+      expect(confirmedUpdate.status).toBe(200);
+      expect(confirmedUpdate.body.booking.specialRequests).toBe('Please prepare a quiet room.');
+      expect((await Booking.findById(confirmedBooking._id))?.specialRequests).toBe(
+        'Please prepare a quiet room.'
+      );
+
+      const checkedInUpdate = await request(app)
+        .patch(`/api/bookings/${checkedInBooking._id}`)
+        .set('Authorization', `Bearer ${guestToken}`)
+        .send({ specialRequests: 'Please bring an extra blanket.' });
+      expect(checkedInUpdate.status).toBe(200);
+      expect(checkedInUpdate.body.booking.specialRequests).toBe('Please bring an extra blanket.');
+
+      const otherGuest = await request(app).post('/api/auth/register').send({
+        fullName: 'Reservation Guest',
+        email: 'reservation-editor@example.com',
+        password: 'Password123!',
+      });
+      const otherGuestUpdate = await request(app)
+        .patch(`/api/bookings/${confirmedBooking._id}`)
+        .set('Authorization', `Bearer ${otherGuest.body.token}`)
+        .send({ specialRequests: 'Not my reservation.' });
+      expect(otherGuestUpdate.status).toBe(403);
+
+      const staffUpdate = await request(app)
+        .patch(`/api/bookings/${confirmedBooking._id}`)
+        .set('Authorization', `Bearer ${staffToken}`)
+        .send({ specialRequests: 'Staff cannot edit guest notes.' });
+      expect(staffUpdate.status).toBe(403);
+
+      const extraFields = await request(app)
+        .patch(`/api/bookings/${confirmedBooking._id}`)
+        .set('Authorization', `Bearer ${guestToken}`)
+        .send({ specialRequests: 'Only notes are editable.', status: 'cancelled' });
+      expect(extraFields.status).toBe(400);
+
+      const tooLong = await request(app)
+        .patch(`/api/bookings/${confirmedBooking._id}`)
+        .set('Authorization', `Bearer ${guestToken}`)
+        .send({ specialRequests: 'x'.repeat(501) });
+      expect(tooLong.status).toBe(400);
+
+      await Booking.updateOne({ _id: confirmedBooking._id }, { $set: { status: 'cancelled' } });
+      const cancelledUpdate = await request(app)
+        .patch(`/api/bookings/${confirmedBooking._id}`)
+        .set('Authorization', `Bearer ${guestToken}`)
+        .send({ specialRequests: 'Cancelled reservations cannot be edited.' });
+      expect(cancelledUpdate.status).toBe(400);
+
+      const checkedOutUpdate = await request(app)
+        .patch(`/api/bookings/${checkedOutBooking._id}`)
+        .set('Authorization', `Bearer ${guestToken}`)
+        .send({ specialRequests: 'Completed reservations cannot be edited.' });
+      expect(checkedOutUpdate.status).toBe(400);
+
+      const unauthenticatedUpdate = await request(app)
+        .patch(`/api/bookings/${confirmedBooking._id}`)
+        .send({ specialRequests: 'Authentication is required.' });
+      expect(unauthenticatedUpdate.status).toBe(401);
+    } finally {
+      await Promise.all(
+        originals.map(({ booking, status, specialRequests }) =>
+          Booking.updateOne(
+            { _id: booking._id },
+            { $set: { status, specialRequests: specialRequests || '' } }
+          )
+        )
+      );
+    }
+  });
+
   it('returns live platform data required by the admin overview', async () => {
     const response = await request(app)
       .get('/api/admin/overview')
