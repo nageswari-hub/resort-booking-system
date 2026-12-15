@@ -28,6 +28,18 @@ describe('copyTextToClipboard', () => {
     assert.equal(copied, '65a1c4f03931a62e8a204b17');
   });
 
+  it('copies the exact user email', async () => {
+    let copied = '';
+
+    await copyTextToClipboard('user@example.com', {
+      writeText: async (value) => {
+        copied = value;
+      },
+    });
+
+    assert.equal(copied, 'user@example.com');
+  });
+
   it('copies the exact user ID', async () => {
     let copied = '';
 
