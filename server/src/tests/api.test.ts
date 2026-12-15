@@ -67,6 +67,21 @@ describe('Resort Booking Platform API', () => {
     expect(adm.body.resorts.length).toBeGreaterThanOrEqual(3);
   });
 
+  it('returns live platform data required by the admin overview', async () => {
+    const response = await request(app)
+      .get('/api/admin/overview')
+      .set('Authorization', `Bearer ${adminToken}`);
+
+    expect(response.status).toBe(200);
+    expect(response.body.users.length).toBe(response.body.system.collections.users);
+    expect(response.body.resorts.length).toBe(response.body.system.collections.resorts);
+    expect(response.body.globalAnalytics.kpis.totalBookings).toBe(
+      response.body.system.collections.bookings
+    );
+    expect(response.body.auditLogs).toEqual(expect.any(Array));
+    expect(response.body.auditLogs[0]).toHaveProperty('createdAt');
+  });
+
   it('prevents double-booking when room inventory for date window is exhausted', async () => {
     const resortsRes = await request(app).get('/api/resorts');
     const maldives = resortsRes.body.resorts.find((r: { slug: string }) => r.slug === 'aurelia-coral-cove');
