@@ -1,4 +1,7 @@
 import { Router } from 'express';
+import fs from 'fs/promises';
+import path from 'path';
+import crypto from 'crypto';
 import { z } from 'zod';
 import { Resort } from '../models/Resort.js';
 import { RoomType } from '../models/RoomType.js';
@@ -13,22 +16,43 @@ import { recordAudit } from '../services/audit.js';
 const router = Router();
 router.use(requireAuth, requireRole('manager', 'admin'));
 
+const amenityItemSchema = z.string().trim().min(2).max(60);
+
+function validateUniqueAmenities(amenities?: string[]) {
+  if (!amenities) return;
+  const seen = new Set<string>();
+  for (const item of amenities) {
+    const key = item.trim().toLowerCase();
+    if (seen.has(key)) {
+      throw new AppError(400, `Duplicate amenity "${item.trim()}" is not allowed.`);
+    }
+    seen.add(key);
+  }
+}
+
 const createRoomTypeSchema = z.object({
-  resortId: z.string().min(1),
-  name: z.string().min(2).max(100),
+  resortId: z.string().min(1).optional(),
+  name: z.string().trim().min(2).max(100),
   category: z.enum(['suite', 'villa', 'cabana', 'penthouse']),
-  description: z.string().min(10),
+  description: z.string().trim().min(10),
   basePrice: z.number().min(50),
   maxGuests: z.number().int().min(1).max(12),
   sizeSqFt: z.number().int().min(200).optional(),
-  bedConfig: z.string().optional(),
-  amenities: z.array(z.string()).optional(),
+  bedConfig: z.string().trim().optional(),
+  amenities: z.array(amenityItemSchema).optional(),
+  imageUrl: z.string().trim().url().optional().or(z.literal('')),
+  active: z.boolean().optional(),
 });
 
 const updateRoomTypeSchema = z.object({
+  name: z.string().trim().min(2).max(100).optional(),
+  category: z.enum(['suite', 'villa', 'cabana', 'penthouse']).optional(),
+  description: z.string().trim().min(10).optional(),
   basePrice: z.number().min(50).optional(),
   maxGuests: z.number().int().min(1).max(12).optional(),
-  description: z.string().min(5).optional(),
+  amenities: z.array(amenityItemSchema).optional(),
+  imageUrl: z.string().trim().url().optional().or(z.literal('')),
+  active: z.boolean().optional(),
 });
 
 const createRoomSchema = z.object({
@@ -83,11 +107,58 @@ router.post(
   '/room-types',
   validateBody(createRoomTypeSchema),
   asyncHandler(async (req, res) => {
+    const isAdmin = req.user?.role === 'admin';
+    const assignedResortId = req.user?.assignedResortId;
+
+    if (!isAdmin) {
+      if (!assignedResortId) {
+        throw new AppError(403, 'No resort assigned to this manager account');
+      }
+      if (req.body.resortId && req.body.resortId !== assignedResortId) {
+        throw new AppError(403, 'You can only create room categories for your assigned resort');
+      }
+    }
+
+    const targetResortId = isAdmin ? req.body.resortId : assignedResortId;
+    if (!targetResortId) {
+      throw new AppError(400, 'resortId is required');
+    }
+
+    const resort = await Resort.findById(targetResortId).select('_id').lean();
+    if (!resort) {
+      throw new AppError(404, 'Resort not found');
+    }
+
+    const escapedName = req.body.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const duplicate = await RoomType.findOne({
+      resortId: targetResortId,
+      name: { $regex: new RegExp(`^${escapedName}$`, 'i') },
+    })
+      .select('_id')
+      .lean();
+
+    if (duplicate) {
+      throw new AppError(409, 'A room category with this name already exists in this resort');
+    }
+
+    validateUniqueAmenities(req.body.amenities);
+
+    const defaultImage =
+      'https://images.unsplash.com/photo-1582719478250-c89cae4dc85b?auto=format&fit=crop&w=1200&q=80';
+    const imageUrl = req.body.imageUrl?.trim();
+
     const roomType = await RoomType.create({
-      ...req.body,
-      images: [
-        'https://images.unsplash.com/photo-1582719478250-c89cae4dc85b?auto=format&fit=crop&w=1200&q=80',
-      ],
+      resortId: targetResortId,
+      name: req.body.name,
+      category: req.body.category,
+      description: req.body.description,
+      basePrice: req.body.basePrice,
+      maxGuests: req.body.maxGuests,
+      sizeSqFt: req.body.sizeSqFt,
+      bedConfig: req.body.bedConfig,
+      amenities: req.body.amenities ?? [],
+      active: req.body.active ?? true,
+      images: [imageUrl || defaultImage],
     });
 
     await recordAudit({
@@ -106,7 +177,45 @@ router.patch(
   '/room-types/:id',
   validateBody(updateRoomTypeSchema),
   asyncHandler(async (req, res) => {
-    const roomType = await RoomType.findByIdAndUpdate(req.params.id, req.body, { new: true });
+    const existing = await RoomType.findById(req.params.id);
+    if (!existing) throw new AppError(404, 'Room category not found.');
+
+    const isAdmin = req.user?.role === 'admin';
+    if (!isAdmin) {
+      if (!req.user?.assignedResortId || existing.resortId.toString() !== req.user.assignedResortId) {
+        throw new AppError(403, 'You can only edit room categories for your assigned resort');
+      }
+    }
+
+    if (req.body.name) {
+      const escapedName = req.body.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const duplicate = await RoomType.findOne({
+        _id: { $ne: existing._id },
+        resortId: existing.resortId,
+        name: { $regex: new RegExp(`^${escapedName}$`, 'i') },
+      })
+        .select('_id')
+        .lean();
+      if (duplicate) {
+        throw new AppError(409, 'A room category with this name already exists in this resort');
+      }
+    }
+
+    validateUniqueAmenities(req.body.amenities);
+
+    const updateData: Record<string, unknown> = { ...req.body };
+    if (req.body.imageUrl !== undefined) {
+      const trimmedUrl = req.body.imageUrl.trim();
+      if (trimmedUrl) {
+        updateData.images = [trimmedUrl];
+      }
+      delete updateData.imageUrl;
+    }
+
+    const roomType = await RoomType.findByIdAndUpdate(req.params.id, updateData, {
+      new: true,
+      runValidators: true,
+    });
     if (!roomType) throw new AppError(404, 'Room category not found.');
 
     await recordAudit({
@@ -118,6 +227,111 @@ router.patch(
     });
 
     res.json({ roomType });
+  })
+);
+
+const ALLOWED_IMAGE_MIME: Record<string, string> = {
+  'image/jpeg': 'jpg',
+  'image/png': 'png',
+  'image/webp': 'webp',
+};
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024; // 5MB
+const UPLOADS_DIR = path.resolve(process.cwd(), 'uploads', 'room-categories');
+
+const uploadImageSchema = z.object({
+  mimeType: z.string().min(1),
+  dataBase64: z.string().min(1),
+});
+
+async function removeLocalImageIfOwned(imageUrl?: string) {
+  if (!imageUrl || !imageUrl.startsWith('/uploads/room-categories/')) return;
+  const fileName = path.basename(imageUrl);
+  const filePath = path.join(UPLOADS_DIR, fileName);
+  try {
+    await fs.unlink(filePath);
+  } catch {
+    // Ignore if file already missing
+  }
+}
+
+router.post(
+  '/room-types/:id/image',
+  validateBody(uploadImageSchema),
+  asyncHandler(async (req, res) => {
+    const existing = await RoomType.findById(req.params.id);
+    if (!existing) throw new AppError(404, 'Room category not found.');
+
+    const isAdmin = req.user?.role === 'admin';
+    if (!isAdmin) {
+      if (!req.user?.assignedResortId || existing.resortId.toString() !== req.user.assignedResortId) {
+        throw new AppError(403, 'You can only manage images for your assigned resort');
+      }
+    }
+
+    const ext = ALLOWED_IMAGE_MIME[req.body.mimeType];
+    if (!ext) {
+      throw new AppError(400, 'Invalid image type. Allowed types: JPEG, PNG, WebP.');
+    }
+
+    const rawBase64 = req.body.dataBase64.replace(/^data:image\/[a-zA-Z0-9+.-]+;base64,/, '');
+    const buffer = Buffer.from(rawBase64, 'base64');
+    if (!buffer.length || buffer.length > MAX_IMAGE_BYTES) {
+      throw new AppError(400, 'Image size must be between 1 byte and 5MB.');
+    }
+
+    await fs.mkdir(UPLOADS_DIR, { recursive: true });
+    const fileName = `${crypto.randomUUID()}.${ext}`;
+    await fs.writeFile(path.join(UPLOADS_DIR, fileName), buffer);
+
+    for (const oldImg of existing.images || []) {
+      await removeLocalImageIfOwned(oldImg);
+    }
+
+    const imageUrl = `/uploads/room-categories/${fileName}`;
+    existing.images = [imageUrl];
+    await existing.save();
+
+    await recordAudit({
+      req,
+      action: 'ROOM_TYPE_IMAGE_UPDATED',
+      entityType: 'RoomType',
+      entityId: existing._id.toString(),
+      details: `Updated image for ${existing.name}`,
+    });
+
+    res.json({ roomType: existing, imageUrl });
+  })
+);
+
+router.delete(
+  '/room-types/:id/image',
+  asyncHandler(async (req, res) => {
+    const existing = await RoomType.findById(req.params.id);
+    if (!existing) throw new AppError(404, 'Room category not found.');
+
+    const isAdmin = req.user?.role === 'admin';
+    if (!isAdmin) {
+      if (!req.user?.assignedResortId || existing.resortId.toString() !== req.user.assignedResortId) {
+        throw new AppError(403, 'You can only manage images for your assigned resort');
+      }
+    }
+
+    for (const oldImg of existing.images || []) {
+      await removeLocalImageIfOwned(oldImg);
+    }
+
+    existing.images = [];
+    await existing.save();
+
+    await recordAudit({
+      req,
+      action: 'ROOM_TYPE_IMAGE_REMOVED',
+      entityType: 'RoomType',
+      entityId: existing._id.toString(),
+      details: `Removed image for ${existing.name}`,
+    });
+
+    res.json({ roomType: existing });
   })
 );
 

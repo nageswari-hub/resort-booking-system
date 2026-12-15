@@ -3,12 +3,19 @@ import {
   BarChart3,
   BedDouble,
   DollarSign,
+  Image as ImageIcon,
+  Pencil,
   Percent,
   Plus,
   Sparkles,
   Tag,
+  Trash2,
+  Upload,
+  X,
 } from 'lucide-react';
 import { DashboardShell } from '../components/DashboardShell';
+import { AmenitiesSelector, getAmenityIcon } from '../components/AmenitiesSelector';
+import { ManagerSidebar, SidebarItem } from '../components/ManagerSidebar';
 import { KpiCard } from '../components/KpiCard';
 import { StatusBadge } from '../components/StatusBadge';
 import { apiRequest } from '../lib/api';
@@ -44,6 +51,17 @@ export function ManagerDashboard() {
   const [data, setData] = useState<ManagerResponse | null>(null);
   const [selectedResortId, setSelectedResortId] = useState('');
   const [loading, setLoading] = useState(true);
+  const [activeNavId, setActiveNavId] = useState('dashboard');
+
+  const handleSidebarSelect = (item: SidebarItem) => {
+    setActiveNavId(item.id);
+    if (item.targetId) {
+      const el = document.getElementById(item.targetId);
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+    }
+  };
 
   // Pricing rule form
   const [ruleTitle, setRuleTitle] = useState('');
@@ -56,6 +74,34 @@ export function ManagerDashboard() {
   const [newRoomNum, setNewRoomNum] = useState('');
   const [newRoomTypeId, setNewRoomTypeId] = useState('');
   const [newRoomFloor, setNewRoomFloor] = useState('2');
+
+  // Create room category form
+  const [catName, setCatName] = useState('');
+  const [catType, setCatType] = useState<'suite' | 'villa' | 'cabana' | 'penthouse'>('suite');
+  const [catDescription, setCatDescription] = useState('');
+  const [catMaxGuests, setCatMaxGuests] = useState('2');
+  const [catBasePrice, setCatBasePrice] = useState('250');
+  const [catAmenities, setCatAmenities] = useState<string[]>([]);
+  const [catImageUrl, setCatImageUrl] = useState('');
+  const [catImageFile, setCatImageFile] = useState<{ mimeType: string; dataBase64: string; preview: string } | null>(null);
+  const [catActive, setCatActive] = useState(true);
+  const [catSubmitting, setCatSubmitting] = useState(false);
+  const [catError, setCatError] = useState('');
+  const [catSuccess, setCatSuccess] = useState('');
+
+  // Edit room category modal
+  const [editingRoomType, setEditingRoomType] = useState<RoomType | null>(null);
+  const [editName, setEditName] = useState('');
+  const [editType, setEditType] = useState<'suite' | 'villa' | 'cabana' | 'penthouse'>('suite');
+  const [editDescription, setEditDescription] = useState('');
+  const [editMaxGuests, setEditMaxGuests] = useState('2');
+  const [editBasePrice, setEditBasePrice] = useState('250');
+  const [editAmenities, setEditAmenities] = useState<string[]>([]);
+  const [editImageUrl, setEditImageUrl] = useState('');
+  const [editActive, setEditActive] = useState(true);
+  const [editSubmitting, setEditSubmitting] = useState(false);
+  const [editError, setEditError] = useState('');
+  const [editImageLoading, setEditImageLoading] = useState(false);
 
   const loadAnalytics = async (resortId = selectedResortId) => {
     setLoading(true);
@@ -96,6 +142,251 @@ export function ManagerDashboard() {
     });
     setRuleTitle('');
     await loadAnalytics(selectedResortId);
+  };
+
+  const handleCreateRoomCategory = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setCatError('');
+    setCatSuccess('');
+
+    const targetResort = selectedResortId || data?.resorts[0]?._id;
+    if (!targetResort) {
+      setCatError('Please select a resort first.');
+      return;
+    }
+
+    const trimmedName = catName.trim();
+    const trimmedDesc = catDescription.trim();
+    const parsedPrice = Number(catBasePrice);
+    const parsedGuests = Number(catMaxGuests);
+
+    if (trimmedName.length < 2) {
+      setCatError('Category name must be at least 2 characters.');
+      return;
+    }
+    if (trimmedDesc.length < 10) {
+      setCatError('Description must be at least 10 characters.');
+      return;
+    }
+    if (!Number.isFinite(parsedPrice) || parsedPrice < 50) {
+      setCatError('Base price per night must be at least $50.');
+      return;
+    }
+    if (!Number.isInteger(parsedGuests) || parsedGuests < 1 || parsedGuests > 12) {
+      setCatError('Maximum guest capacity must be a whole number between 1 and 12.');
+      return;
+    }
+    if (catImageUrl.trim()) {
+      try {
+        new URL(catImageUrl.trim());
+      } catch {
+        setCatError('Please enter a valid image URL.');
+        return;
+      }
+    }
+
+    const amenitiesList = catAmenities;
+
+    setCatSubmitting(true);
+    try {
+      const created = await apiRequest<{ roomType: RoomType }>('/manager/room-types', {
+        method: 'POST',
+        body: JSON.stringify({
+          resortId: targetResort,
+          name: trimmedName,
+          category: catType,
+          description: trimmedDesc,
+          maxGuests: parsedGuests,
+          basePrice: parsedPrice,
+          amenities: amenitiesList,
+          imageUrl: catImageUrl.trim() || undefined,
+          active: catActive,
+        }),
+      });
+      if (catImageFile) {
+        await apiRequest(`/manager/room-types/${created.roomType._id}/image`, {
+          method: 'POST',
+          body: JSON.stringify({
+            mimeType: catImageFile.mimeType,
+            dataBase64: catImageFile.dataBase64,
+          }),
+        });
+      }
+      setCatName('');
+      setCatType('suite');
+      setCatDescription('');
+      setCatMaxGuests('2');
+      setCatBasePrice('250');
+      setCatAmenities([]);
+      setCatImageUrl('');
+      setCatImageFile(null);
+      setCatActive(true);
+      setCatSuccess(`Room category "${trimmedName}" created.`);
+      await loadAnalytics(selectedResortId);
+    } catch (err) {
+      setCatError(err instanceof Error ? err.message : 'Failed to create room category.');
+    } finally {
+      setCatSubmitting(false);
+    }
+  };
+
+  const readValidatedImageFile = (file: File): Promise<{ mimeType: string; dataBase64: string; preview: string }> => {
+    return new Promise((resolve, reject) => {
+      const allowed = ['image/jpeg', 'image/png', 'image/webp'];
+      if (!allowed.includes(file.type)) {
+        reject(new Error('Invalid file type. Please upload a JPEG, PNG, or WebP image.'));
+        return;
+      }
+      if (file.size > 5 * 1024 * 1024) {
+        reject(new Error('Image size must be 5MB or less.'));
+        return;
+      }
+      const reader = new FileReader();
+      reader.onload = () => {
+        const result = reader.result as string;
+        resolve({ mimeType: file.type, dataBase64: result, preview: result });
+      };
+      reader.onerror = () => reject(new Error('Failed to read image file.'));
+      reader.readAsDataURL(file);
+    });
+  };
+
+  const handleCreateImageSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setCatError('');
+    try {
+      const parsed = await readValidatedImageFile(file);
+      setCatImageFile(parsed);
+    } catch (err) {
+      setCatError(err instanceof Error ? err.message : 'Invalid image file.');
+    }
+  };
+
+  const handleEditImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file || !editingRoomType) return;
+    setEditError('');
+    setEditImageLoading(true);
+    try {
+      const parsed = await readValidatedImageFile(file);
+      const res = await apiRequest<{ roomType: RoomType; imageUrl: string }>(
+        `/manager/room-types/${editingRoomType._id}/image`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            mimeType: parsed.mimeType,
+            dataBase64: parsed.dataBase64,
+          }),
+        }
+      );
+      setEditingRoomType(res.roomType);
+      setEditImageUrl(res.imageUrl);
+      await loadAnalytics(selectedResortId);
+    } catch (err) {
+      setEditError(err instanceof Error ? err.message : 'Failed to upload image.');
+    } finally {
+      setEditImageLoading(false);
+    }
+  };
+
+  const handleRemoveEditImage = async () => {
+    if (!editingRoomType) return;
+    setEditError('');
+    setEditImageLoading(true);
+    try {
+      const res = await apiRequest<{ roomType: RoomType }>(
+        `/manager/room-types/${editingRoomType._id}/image`,
+        { method: 'DELETE' }
+      );
+      setEditingRoomType(res.roomType);
+      setEditImageUrl('');
+      await loadAnalytics(selectedResortId);
+    } catch (err) {
+      setEditError(err instanceof Error ? err.message : 'Failed to remove image.');
+    } finally {
+      setEditImageLoading(false);
+    }
+  };
+
+  const openEditModal = (rt: RoomType) => {
+    setEditingRoomType(rt);
+    setEditName(rt.name);
+    setEditType(rt.category);
+    setEditDescription(rt.description || '');
+    setEditMaxGuests(String(rt.maxGuests));
+    setEditBasePrice(String(rt.basePrice));
+    setEditAmenities(rt.amenities || []);
+    setEditImageUrl(rt.images?.[0] || '');
+    setEditActive(rt.active !== false);
+    setEditError('');
+  };
+
+  const closeEditModal = () => {
+    setEditingRoomType(null);
+    setEditError('');
+  };
+
+  const handleUpdateRoomCategory = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingRoomType) return;
+    setEditError('');
+
+    const trimmedName = editName.trim();
+    const trimmedDesc = editDescription.trim();
+    const parsedPrice = Number(editBasePrice);
+    const parsedGuests = Number(editMaxGuests);
+
+    if (trimmedName.length < 2) {
+      setEditError('Category name must be at least 2 characters.');
+      return;
+    }
+    if (trimmedDesc.length < 10) {
+      setEditError('Description must be at least 10 characters.');
+      return;
+    }
+    if (!Number.isFinite(parsedPrice) || parsedPrice < 50) {
+      setEditError('Base price per night must be at least $50.');
+      return;
+    }
+    if (!Number.isInteger(parsedGuests) || parsedGuests < 1 || parsedGuests > 12) {
+      setEditError('Maximum guest capacity must be a whole number between 1 and 12.');
+      return;
+    }
+    if (editImageUrl.trim()) {
+      try {
+        new URL(editImageUrl.trim());
+      } catch {
+        setEditError('Please enter a valid image URL.');
+        return;
+      }
+    }
+
+    const amenitiesList = editAmenities;
+
+    setEditSubmitting(true);
+    try {
+      await apiRequest(`/manager/room-types/${editingRoomType._id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          name: trimmedName,
+          category: editType,
+          description: trimmedDesc,
+          maxGuests: parsedGuests,
+          basePrice: parsedPrice,
+          amenities: amenitiesList,
+          imageUrl: editImageUrl.trim() || undefined,
+          active: editActive,
+        }),
+      });
+      setCatSuccess(`Room category "${trimmedName}" updated.`);
+      closeEditModal();
+      await loadAnalytics(selectedResortId);
+    } catch (err) {
+      setEditError(err instanceof Error ? err.message : 'Failed to update room category.');
+    } finally {
+      setEditSubmitting(false);
+    }
   };
 
   const handleToggleRule = async (id: string) => {
@@ -160,6 +451,9 @@ export function ManagerDashboard() {
         )
       }
     >
+      <div id="manager-top" className="flex flex-col gap-6 lg:flex-row lg:items-start">
+        <ManagerSidebar activeItemId={activeNavId} onSelectItem={handleSidebarSelect} />
+        <div className="min-w-0 flex-1 w-full">
       {loading && !data ? (
         <div className="h-64 animate-pulse rounded-3xl bg-stone-200/70" />
       ) : (
@@ -273,7 +567,7 @@ export function ManagerDashboard() {
           {/* Inventory & Pricing Rules Management */}
           <div className="mt-8 grid gap-6 lg:grid-cols-12">
             {/* Room Categories & Units */}
-            <div className="rounded-3xl border border-stone-200 bg-white p-6 shadow-xs lg:col-span-6">
+            <div id="room-categories" className="rounded-3xl border border-stone-200 bg-white p-6 shadow-xs lg:col-span-6">
               <div className="flex items-center justify-between">
                 <h2 className="font-serif-display text-xl font-bold text-[#0F2926]">
                   Room Categories & Base Rates
@@ -287,11 +581,31 @@ export function ManagerDashboard() {
                     key={rt._id}
                     className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-stone-200 bg-[#FAF8F5] p-3.5"
                   >
-                    <div>
-                      <p className="text-sm font-bold text-[#0F2926]">{rt.name}</p>
-                      <p className="text-xs text-stone-500">
-                        {rt.category} • Max {rt.maxGuests} guests
-                      </p>
+                    <div className="flex items-center gap-3">
+                      {rt.images?.[0] ? (
+                        <img
+                          src={rt.images[0]}
+                          alt={rt.name}
+                          className="h-12 w-16 rounded-xl object-cover border border-stone-200 shrink-0"
+                        />
+                      ) : (
+                        <div className="flex h-12 w-16 items-center justify-center rounded-xl border border-stone-200 bg-stone-100 text-stone-400 shrink-0">
+                          <ImageIcon className="h-5 w-5" />
+                        </div>
+                      )}
+                      <div>
+                        <div className="flex items-center gap-2">
+                          <p className="text-sm font-bold text-[#0F2926]">{rt.name}</p>
+                          {rt.active === false && (
+                            <span className="rounded-full bg-stone-200 px-2 py-0.5 text-[10px] font-semibold text-stone-600">
+                              Inactive
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs text-stone-500">
+                          {rt.category} • Max {rt.maxGuests} guests
+                        </p>
+                      </div>
                     </div>
                     <div className="flex items-center gap-2">
                       <button
@@ -308,6 +622,15 @@ export function ManagerDashboard() {
                         className="rounded-full border border-stone-300 bg-white px-2.5 py-1 text-xs font-semibold hover:bg-stone-100 cursor-pointer"
                       >
                         +$25
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openEditModal(rt)}
+                        className="inline-flex items-center gap-1 rounded-full border border-stone-300 bg-white px-2.5 py-1 text-xs font-semibold text-[#0F2926] hover:bg-stone-100 cursor-pointer"
+                        title="Edit room category"
+                      >
+                        <Pencil className="h-3 w-3" />
+                        Edit
                       </button>
                     </div>
                   </div>
@@ -355,10 +678,151 @@ export function ManagerDashboard() {
                   </div>
                 </div>
               </form>
+
+              <form id="add-room-category" onSubmit={handleCreateRoomCategory} className="mt-6 border-t border-stone-200 pt-4 space-y-3">
+                <div className="flex items-center justify-between">
+                  <p className="text-xs font-semibold uppercase tracking-wider text-stone-500">
+                    Create Room Category
+                  </p>
+                  <label className="inline-flex items-center gap-1.5 text-xs font-medium text-stone-600 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={catActive}
+                      onChange={(e) => setCatActive(e.target.checked)}
+                      className="rounded border-stone-300 text-[#0F2926] focus:ring-[#0F2926]"
+                    />
+                    Active
+                  </label>
+                </div>
+
+                {catError && (
+                  <div className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+                    {catError}
+                  </div>
+                )}
+                {catSuccess && (
+                  <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-700">
+                    {catSuccess}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <input
+                    type="text"
+                    required
+                    value={catName}
+                    onChange={(e) => setCatName(e.target.value)}
+                    placeholder="Category name (e.g. Oceanfront Suite)"
+                    className="rounded-xl border border-stone-300 px-3 py-2 text-xs"
+                  />
+                  <select
+                    value={catType}
+                    onChange={(e) =>
+                      setCatType(e.target.value as 'suite' | 'villa' | 'cabana' | 'penthouse')
+                    }
+                    className="rounded-xl border border-stone-300 px-2.5 py-2 text-xs"
+                  >
+                    <option value="suite">Suite</option>
+                    <option value="villa">Villa</option>
+                    <option value="cabana">Cabana</option>
+                    <option value="penthouse">Penthouse</option>
+                  </select>
+                </div>
+
+                <textarea
+                  required
+                  rows={2}
+                  value={catDescription}
+                  onChange={(e) => setCatDescription(e.target.value)}
+                  placeholder="Description (min 10 characters)"
+                  className="w-full rounded-xl border border-stone-300 px-3 py-2 text-xs"
+                />
+
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-[10px] font-semibold uppercase text-stone-500">
+                      Max Guests (1-12)
+                    </label>
+                    <input
+                      type="number"
+                      required
+                      min={1}
+                      max={12}
+                      value={catMaxGuests}
+                      onChange={(e) => setCatMaxGuests(e.target.value)}
+                      className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-semibold uppercase text-stone-500">
+                      Base Price / Night ($)
+                    </label>
+                    <input
+                      type="number"
+                      required
+                      min={50}
+                      step="1"
+                      value={catBasePrice}
+                      onChange={(e) => setCatBasePrice(e.target.value)}
+                      className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2 text-xs"
+                    />
+                  </div>
+                </div>
+
+                <AmenitiesSelector selected={catAmenities} onChange={setCatAmenities} />
+
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label className="inline-flex items-center gap-1.5 rounded-xl border border-stone-300 bg-[#FAF8F5] px-3 py-2 text-xs font-medium text-[#0F2926] hover:bg-stone-100 cursor-pointer">
+                      <Upload className="h-3.5 w-3.5" />
+                      Upload Image
+                      <input
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp"
+                        onChange={handleCreateImageSelect}
+                        className="hidden"
+                      />
+                    </label>
+                    <input
+                      type="url"
+                      value={catImageUrl}
+                      onChange={(e) => setCatImageUrl(e.target.value)}
+                      placeholder="Or paste Image URL (optional)"
+                      className="flex-1 rounded-xl border border-stone-300 px-3 py-2 text-xs"
+                    />
+                  </div>
+                  {catImageFile && (
+                    <div className="flex items-center gap-3 rounded-xl border border-stone-200 bg-[#FAF8F5] p-2">
+                      <img
+                        src={catImageFile.preview}
+                        alt="Preview"
+                        className="h-12 w-16 rounded-lg object-cover"
+                      />
+                      <span className="flex-1 text-xs text-stone-600">Image ready to upload</span>
+                      <button
+                        type="button"
+                        onClick={() => setCatImageFile(null)}
+                        className="rounded-full p-1 text-stone-500 hover:bg-stone-200 cursor-pointer"
+                      >
+                        <X className="h-4 w-4" />
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={catSubmitting}
+                  className="w-full inline-flex items-center justify-center gap-1.5 rounded-full bg-[#0F2926] py-2 text-xs font-semibold text-white hover:bg-[#173D38] disabled:opacity-50 cursor-pointer"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  {catSubmitting ? 'Creating Category...' : 'Create Room Category'}
+                </button>
+              </form>
             </div>
 
             {/* Seasonal Pricing Rules */}
-            <div className="rounded-3xl border border-stone-200 bg-white p-6 shadow-xs lg:col-span-6">
+            <div id="pricing-rules" className="rounded-3xl border border-stone-200 bg-white p-6 shadow-xs lg:col-span-6">
               <div className="flex items-center justify-between">
                 <h2 className="font-serif-display text-xl font-bold text-[#0F2926]">
                   Dynamic Seasonal Pricing Rules
@@ -452,6 +916,183 @@ export function ManagerDashboard() {
             </div>
           </div>
         </>
+      )}
+        </div>
+      </div>
+
+      {editingRoomType && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div className="w-full max-w-lg rounded-3xl border border-stone-200 bg-white p-6 shadow-xl">
+            <div className="flex items-center justify-between border-b border-stone-200 pb-3">
+              <h3 className="font-serif-display text-xl font-bold text-[#0F2926]">
+                Edit Room Category
+              </h3>
+              <button
+                type="button"
+                onClick={closeEditModal}
+                className="rounded-full p-1 text-stone-500 hover:bg-stone-100 cursor-pointer"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleUpdateRoomCategory} className="mt-4 space-y-3">
+              {editError && (
+                <div className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+                  {editError}
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <div>
+                  <label className="block text-[10px] font-semibold uppercase text-stone-500">
+                    Category Name
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={editName}
+                    onChange={(e) => setEditName(e.target.value)}
+                    className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-semibold uppercase text-stone-500">
+                    Category Type
+                  </label>
+                  <select
+                    value={editType}
+                    onChange={(e) =>
+                      setEditType(e.target.value as 'suite' | 'villa' | 'cabana' | 'penthouse')
+                    }
+                    className="mt-1 w-full rounded-xl border border-stone-300 px-2.5 py-2 text-xs"
+                  >
+                    <option value="suite">Suite</option>
+                    <option value="villa">Villa</option>
+                    <option value="cabana">Cabana</option>
+                    <option value="penthouse">Penthouse</option>
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[10px] font-semibold uppercase text-stone-500">
+                  Description
+                </label>
+                <textarea
+                  required
+                  rows={3}
+                  value={editDescription}
+                  onChange={(e) => setEditDescription(e.target.value)}
+                  className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2 text-xs"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-[10px] font-semibold uppercase text-stone-500">
+                    Max Guests (1-12)
+                  </label>
+                  <input
+                    type="number"
+                    required
+                    min={1}
+                    max={12}
+                    value={editMaxGuests}
+                    onChange={(e) => setEditMaxGuests(e.target.value)}
+                    className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-semibold uppercase text-stone-500">
+                    Base Price / Night ($)
+                  </label>
+                  <input
+                    type="number"
+                    required
+                    min={50}
+                    step="1"
+                    value={editBasePrice}
+                    onChange={(e) => setEditBasePrice(e.target.value)}
+                    className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2 text-xs"
+                  />
+                </div>
+              </div>
+
+              <AmenitiesSelector selected={editAmenities} onChange={setEditAmenities} />
+
+              <div>
+                <label className="block text-[10px] font-semibold uppercase text-stone-500">
+                  Category Image
+                </label>
+                <div className="mt-1 flex flex-wrap items-center gap-3 rounded-2xl border border-stone-200 bg-[#FAF8F5] p-3">
+                  {editImageUrl ? (
+                    <img
+                      src={editImageUrl}
+                      alt={editName}
+                      className="h-16 w-24 rounded-xl object-cover border border-stone-200"
+                    />
+                  ) : (
+                    <div className="flex h-16 w-24 items-center justify-center rounded-xl border border-stone-200 bg-stone-100 text-stone-400">
+                      <ImageIcon className="h-6 w-6" />
+                    </div>
+                  )}
+                  <div className="flex flex-1 flex-wrap items-center gap-2">
+                    <label className="inline-flex items-center gap-1.5 rounded-full border border-stone-300 bg-white px-3 py-1.5 text-xs font-semibold text-[#0F2926] hover:bg-stone-100 cursor-pointer">
+                      <Upload className="h-3.5 w-3.5" />
+                      {editImageLoading ? 'Uploading...' : editImageUrl ? 'Replace Image' : 'Upload Image'}
+                      <input
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp"
+                        disabled={editImageLoading}
+                        onChange={handleEditImageUpload}
+                        className="hidden"
+                      />
+                    </label>
+                    {editImageUrl && (
+                      <button
+                        type="button"
+                        disabled={editImageLoading}
+                        onClick={handleRemoveEditImage}
+                        className="inline-flex items-center gap-1 rounded-full border border-red-200 bg-red-50 px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-100 disabled:opacity-50 cursor-pointer"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        Remove
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              <label className="inline-flex items-center gap-2 text-xs font-medium text-stone-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={editActive}
+                  onChange={(e) => setEditActive(e.target.checked)}
+                  className="rounded border-stone-300 text-[#0F2926] focus:ring-[#0F2926]"
+                />
+                Active (available for new bookings)
+              </label>
+
+              <div className="flex items-center justify-end gap-2 border-t border-stone-200 pt-4">
+                <button
+                  type="button"
+                  onClick={closeEditModal}
+                  className="rounded-full border border-stone-300 px-4 py-2 text-xs font-semibold text-stone-700 hover:bg-stone-100 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={editSubmitting}
+                  className="rounded-full bg-[#0F2926] px-5 py-2 text-xs font-semibold text-white hover:bg-[#173D38] disabled:opacity-50 cursor-pointer"
+                >
+                  {editSubmitting ? 'Saving...' : 'Save Changes'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
       )}
     </DashboardShell>
   );

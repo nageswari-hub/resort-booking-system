@@ -13,6 +13,7 @@ export interface IRoomType extends Document {
   bedConfig: string;
   amenities: string[];
   images: string[];
+  active: boolean;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -34,6 +35,7 @@ const roomTypeSchema = new Schema<IRoomType>(
     bedConfig: { type: String, default: '1 King Bed' },
     amenities: [{ type: String }],
     images: [{ type: String }],
+    active: { type: Boolean, default: true },
   },
   { timestamps: true }
 );

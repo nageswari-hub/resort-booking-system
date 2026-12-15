@@ -1,20 +1,26 @@
+
 import { useEffect, useState } from 'react';
+import { useLocation } from 'react-router-dom';
 import {
   Activity,
   Building2,
+  CalendarDays,
   Check,
   Copy,
   Database,
-  DollarSign,
   Plus,
   ScrollText,
+  ShieldCheck,
   Users,
 } from 'lucide-react';
 import { DashboardShell } from '../components/DashboardShell';
+import { AdminLayout } from '../components/AdminLayout';
 import { KpiCard } from '../components/KpiCard';
 import { StatusBadge } from '../components/StatusBadge';
 import { apiRequest } from '../lib/api';
+import { filterResortsByName } from '../lib/resortSearch.js';
 import { copyTextToClipboard } from '../lib/clipboard.js';
+import { getAdminOverviewStats, getAdminSection } from '../lib/adminOverview.js';
 import { formatCurrencyExact, formatDateShort } from '../lib/format';
 import { AuditLogItem, Resort, UserRole } from '../types';
 
@@ -52,12 +58,35 @@ interface AdminOverviewResponse {
 }
 
 export function AdminDashboard() {
+  const routeLocation = useLocation();
+  const section = getAdminSection(routeLocation.pathname);
+  const tab = section === 'bookings' ? 'ledger' : section;
   const [data, setData] = useState<AdminOverviewResponse | null>(null);
-  const [tab, setTab] = useState<'resorts' | 'users' | 'ledger' | 'audit'>('resorts');
   const [loading, setLoading] = useState(true);
   const [copyFeedback, setCopyFeedback] = useState<{ bookingId: string; message: string; error: boolean } | null>(null);
+  const [overviewError, setOverviewError] = useState('');
+  const [resortSearch, setResortSearch] = useState('');
 
-  // Onboard Resort Form
+  const [auditCopyFeedback, setAuditCopyFeedback] = useState<{
+    eventId: string;
+    message: string;
+    error: boolean;
+  } | null>(null);
+
+  const [pendingResortStatus, setPendingResortStatus] = useState<{
+    id: string;
+    name: string;
+    currentStatus: Resort['status'];
+    requestedStatus: Resort['status'];
+  } | null>(null);
+
+  const [updatingResortStatus, setUpdatingResortStatus] = useState(false);
+
+  const [resortStatusFeedback, setResortStatusFeedback] = useState<{
+    type: 'success' | 'error';
+    message: string;
+  } | null>(null);
+
   const [name, setName] = useState('');
   const [location, setLocation] = useState('');
   const [country, setCountry] = useState('');
@@ -69,13 +98,17 @@ export function AdminDashboard() {
     try {
       const res = await apiRequest<AdminOverviewResponse>('/admin/overview');
       setData(res);
+      setOverviewError('');
+    } catch (error) {
+      setOverviewError(error instanceof Error ? error.message : 'Unable to load admin overview.');
+      throw error;
     } finally {
       setLoading(false);
     }
   };
 
   useEffect(() => {
-    loadOverview();
+    loadOverview().catch(() => undefined);
   }, []);
 
   const handleCreateResort = async (e: React.FormEvent) => {
@@ -92,12 +125,33 @@ export function AdminDashboard() {
     await loadOverview();
   };
 
-  const handleResortStatus = async (id: string, status: Resort['status']) => {
-    await apiRequest(`/admin/resorts/${id}/status`, {
-      method: 'PATCH',
-      body: JSON.stringify({ status }),
-    });
-    await loadOverview();
+  const handleResortStatus = async () => {
+    if (!pendingResortStatus || updatingResortStatus) return;
+
+    setUpdatingResortStatus(true);
+    setResortStatusFeedback(null);
+
+    try {
+      await apiRequest(`/admin/resorts/${pendingResortStatus.id}/status`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status: pendingResortStatus.requestedStatus }),
+      });
+
+      setResortStatusFeedback({
+        type: 'success',
+        message: `${pendingResortStatus.name} status updated to ${pendingResortStatus.requestedStatus}.`,
+      });
+
+      setPendingResortStatus(null);
+      await loadOverview();
+    } catch (error) {
+      setResortStatusFeedback({
+        type: 'error',
+        message: error instanceof Error ? error.message : 'Unable to update resort status.',
+      });
+    } finally {
+      setUpdatingResortStatus(false);
+    }
   };
 
   const handleRoleUpdate = async (
@@ -127,11 +181,51 @@ export function AdminDashboard() {
     window.setTimeout(() => setCopyFeedback(null), 2500);
   };
 
+  const filteredResorts = data
+    ? filterResortsByName(data.resorts, resortSearch)
+    : [];
+
+  const overviewStats = data ? getAdminOverviewStats(data) : null;
+  const sectionDetails: Record<string, { title: string; subtitle: string }> = {
+    overview: { title: 'Platform overview', subtitle: 'A live snapshot of users, resort approvals, bookings, and platform activity.' },
+    users: { title: 'User management', subtitle: 'Manage platform access, roles, and resort assignments.' },
+    resorts: { title: 'Resort management', subtitle: 'Review resort profiles and manage property status.' },
+    bookings: { title: 'Booking management', subtitle: 'Inspect recent bookings across the portfolio.' },
+    audit: { title: 'Audit logs', subtitle: 'Review append-only platform governance events.' },
+    monitoring: { title: 'System monitoring', subtitle: 'Inspect database connectivity and collection telemetry.' },
+  };
+  const currentSection = sectionDetails[section] || sectionDetails.overview;
+
+  const handleCopyAuditEventId = async (
+    event: React.MouseEvent<HTMLButtonElement>,
+    eventId: string
+  ) => {
+    event.stopPropagation();
+
+    try {
+      await copyTextToClipboard(eventId);
+      setAuditCopyFeedback({
+        eventId,
+        message: 'Event ID copied',
+        error: false,
+      });
+    } catch {
+      setAuditCopyFeedback({
+        eventId,
+        message: 'Could not copy event ID',
+        error: true,
+      });
+    }
+
+    window.setTimeout(() => setAuditCopyFeedback(null), 2500);
+  };
+
   return (
+    <AdminLayout>
     <DashboardShell
-      badge="Dashboard 4 • Platform Super-Admin"
-      title="Global Resort Governance & Atlas Telemetry"
-      subtitle="Onboard properties, manage RBAC staff assignments, inspect global revenue ledgers, and audit activity."
+      badge="PLATFORM ADMIN"
+      title={currentSection.title}
+      subtitle={currentSection.subtitle}
       actions={
         data && (
           <div className="inline-flex items-center gap-2 rounded-full border border-emerald-200 bg-emerald-50 px-4 py-1.5 text-xs font-semibold text-emerald-800">
@@ -143,101 +237,136 @@ export function AdminDashboard() {
     >
       {loading && !data ? (
         <div className="h-64 animate-pulse rounded-3xl bg-stone-200/70" />
+      ) : overviewError && !data ? (
+        <div role="alert" className="rounded-2xl border border-red-200 bg-white p-8 text-center">
+          <p className="font-semibold text-red-800">Unable to load the platform dashboard.</p>
+          <p className="mt-1 text-sm text-stone-600">{overviewError}</p>
+          <button type="button" onClick={() => loadOverview().catch(() => undefined)} className="mt-4 rounded-full bg-[#0F2926] px-4 py-2 text-sm font-semibold text-white">
+            Try again
+          </button>
+        </div>
       ) : (
         data && (
           <>
-            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-              <KpiCard
-                label="Portfolio Properties"
-                value={data.resorts.length}
-                subtitle={`${data.system.collections.rooms || 0} total room units`}
-                icon={<Building2 className="h-5 w-5" />}
-              />
-              <KpiCard
-                label="Platform Gross Volume"
-                value={formatCurrencyExact(data.globalAnalytics.kpis.totalRevenue)}
-                subtitle={`${data.globalAnalytics.kpis.totalBookings} total bookings`}
-                icon={<DollarSign className="h-5 w-5" />}
-                accent="gold"
-              />
-              <KpiCard
-                label="Registered Accounts"
-                value={data.users.length}
-                subtitle="Across 4 RBAC permission tiers"
-                icon={<Users className="h-5 w-5" />}
-                accent="slate"
-              />
-              <KpiCard
-                label="Audit Events Logged"
-                value={data.auditLogs.length}
-                subtitle="Immutable security & ops trail"
-                icon={<ScrollText className="h-5 w-5" />}
-                accent="rose"
-              />
-            </div>
+            {overviewError && (
+              <div role="alert" className="mb-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
+                Dashboard refresh failed: {overviewError}
+              </div>
+            )}
+            {resortStatusFeedback && (
+              <div
+                role={resortStatusFeedback.type === 'error' ? 'alert' : 'status'}
+                className={`mb-4 rounded-xl border px-4 py-3 text-sm ${
+                  resortStatusFeedback.type === 'error'
+                    ? 'border-red-200 bg-red-50 text-red-800'
+                    : 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                }`}
+              >
+                {resortStatusFeedback.message}
+              </div>
+            )}
 
-            {/* Tabs */}
-            <div className="mt-8 flex flex-wrap gap-2">
-              {[
-                { id: 'resorts', label: `Resorts (${data.resorts.length})` },
-                { id: 'users', label: `Users & RBAC (${data.users.length})` },
-                { id: 'ledger', label: `Global Ledger (${data.recentBookings.length})` },
-                { id: 'audit', label: `Audit Logs & DB Health` },
-              ].map((t) => (
-                <button
-                  key={t.id}
-                  onClick={() => setTab(t.id as typeof tab)}
-                  className={`rounded-full px-5 py-2 text-xs font-semibold transition-colors cursor-pointer ${
-                    tab === t.id
-                      ? 'bg-[#0F2926] text-white'
-                      : 'border border-stone-300 bg-white text-stone-700 hover:bg-stone-100'
-                  }`}
-                >
-                  {t.label}
-                </button>
-              ))}
-            </div>
+            {tab === 'overview' && overviewStats && (
+              <div className="space-y-6">
+                <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+                  <KpiCard label="Total users" value={overviewStats.totalUsers} subtitle="All registered platform accounts" icon={<Users className="h-5 w-5" />} accent="slate" />
+                  <KpiCard label="Total organizers" value={overviewStats.totalOrganizers} subtitle="Resort manager accounts" icon={<ShieldCheck className="h-5 w-5" />} accent="gold" />
+                  <KpiCard label="Total resorts" value={overviewStats.totalResorts} subtitle="Properties in the portfolio" icon={<Building2 className="h-5 w-5" />} />
+                  <KpiCard label="Pending resort approvals" value={overviewStats.pendingApprovals} subtitle="Awaiting platform approval" icon={<Activity className="h-5 w-5" />} accent="rose" />
+                  <KpiCard label="Approved resorts" value={overviewStats.approvedResorts} subtitle="Active properties" icon={<Check className="h-5 w-5" />} />
+                  <KpiCard label="Total bookings" value={overviewStats.totalBookings} subtitle="All-time platform bookings" icon={<CalendarDays className="h-5 w-5" />} accent="slate" />
+                </div>
+                <section className="rounded-3xl border border-stone-200 bg-white p-6 shadow-xs">
+                  <div className="flex items-center justify-between gap-4">
+                    <div>
+                      <h2 className="font-serif-display text-lg font-bold text-[#0F2926]">Recent platform activity</h2>
+                      <p className="mt-1 text-xs text-stone-500">Latest audit events from the platform</p>
+                    </div>
+                    <ScrollText className="h-5 w-5 text-[#9E7840]" />
+                  </div>
+                  {data.auditLogs.length === 0 ? (
+                    <p className="mt-5 rounded-xl bg-[#FAF8F5] px-4 py-6 text-center text-sm text-stone-500">No platform activity has been recorded yet.</p>
+                  ) : (
+                    <div className="mt-4 divide-y divide-stone-100">
+                      {data.auditLogs.slice(0, 6).map((log) => (
+                        <div key={log._id} className="flex flex-col justify-between gap-1 py-3 sm:flex-row sm:items-center">
+                          <div className="min-w-0">
+                            <p className="truncate text-sm font-semibold text-[#0F2926]">{log.action}</p>
+                            <p className="truncate text-xs text-stone-600">{log.details}</p>
+                          </div>
+                          <span className="shrink-0 text-[11px] text-stone-400">{new Date(log.createdAt).toLocaleString()}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </section>
+              </div>
+            )}
 
             {tab === 'resorts' && (
               <div className="mt-6 grid gap-6 lg:grid-cols-12">
                 <div className="space-y-4 lg:col-span-7">
-                  {data.resorts.map((r) => (
-                    <div
-                      key={r._id}
-                      className="flex flex-wrap items-center justify-between gap-4 rounded-3xl border border-stone-200 bg-white p-5 shadow-xs"
-                    >
-                      <div className="flex items-center gap-4">
-                        <img
-                          src={r.heroImage}
-                          alt={r.name}
-                          className="h-16 w-20 rounded-2xl object-cover"
-                        />
-                        <div>
-                          <div className="flex items-center gap-2">
-                            <h3 className="font-serif-display text-lg font-bold text-[#0F2926]">
-                              {r.name}
-                            </h3>
-                            <StatusBadge status={r.status} />
-                          </div>
-                          <p className="text-xs text-stone-500">
-                            {r.location}, {r.country}
-                          </p>
-                        </div>
-                      </div>
+                  <input
+                    type="search"
+                    value={resortSearch}
+                    onChange={(event) => setResortSearch(event.target.value)}
+                    placeholder="Search resorts by name"
+                    aria-label="Search resorts by name"
+                    className="w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2.5 text-sm"
+                  />
 
-                      <select
-                        value={r.status}
-                        onChange={(e) =>
-                          handleResortStatus(r._id, e.target.value as Resort['status'])
-                        }
-                        className="rounded-full border border-stone-300 bg-[#FAF8F5] px-3 py-1.5 text-xs font-semibold text-[#0F2926]"
+                  {filteredResorts.length === 0 ? (
+                    <p className="rounded-2xl border border-stone-200 bg-white px-5 py-8 text-center text-sm text-stone-500">
+                      No resorts match “{resortSearch}”.
+                    </p>
+                  ) : (
+                    filteredResorts.map((r) => (
+                      <div
+                        key={r._id}
+                        className="flex flex-wrap items-center justify-between gap-4 rounded-3xl border border-stone-200 bg-white p-5 shadow-xs"
                       >
-                        <option value="active">Active</option>
-                        <option value="maintenance">Maintenance</option>
-                        <option value="archived">Archived</option>
-                      </select>
-                    </div>
-                  ))}
+                        <div className="flex items-center gap-4">
+                          <img
+                            src={r.heroImage}
+                            alt={r.name}
+                            className="h-16 w-20 rounded-2xl object-cover"
+                          />
+                          <div>
+                            <div className="flex items-center gap-2">
+                              <h3 className="font-serif-display text-lg font-bold text-[#0F2926]">
+                                {r.name}
+                              </h3>
+                              <StatusBadge status={r.status} />
+                            </div>
+                            <p className="text-xs text-stone-500">
+                              {r.location}, {r.country}
+                            </p>
+                          </div>
+                        </div>
+
+                        <select
+                          value={r.status}
+                          onChange={(e) => {
+                            const requestedStatus = e.target.value as Resort['status'];
+                            if (requestedStatus !== r.status) {
+                              setResortStatusFeedback(null);
+                              setPendingResortStatus({
+                                id: r._id,
+                                name: r.name,
+                                currentStatus: r.status,
+                                requestedStatus,
+                              });
+                            }
+                          }}
+                          className="rounded-full border border-stone-300 bg-[#FAF8F5] px-3 py-1.5 text-xs font-semibold text-[#0F2926]"
+                        >
+                          <option value="active">Active</option>
+                          <option value="maintenance">Maintenance</option>
+                          <option value="archived">Archived</option>
+                        </select>
+                      </div>
+                    ))
+                  )}
                 </div>
 
                 <div className="rounded-3xl border border-stone-200 bg-white p-6 shadow-xs lg:col-span-5">
@@ -419,9 +548,10 @@ export function AdminDashboard() {
               </div>
             )}
 
-            {tab === 'audit' && (
-              <div className="mt-6 grid gap-6 lg:grid-cols-12">
-                <div className="rounded-3xl border border-stone-200 bg-white p-6 shadow-xs lg:col-span-4">
+            {(tab === 'audit' || tab === 'monitoring') && (
+              <div className="mt-6 space-y-6">
+                {tab === 'monitoring' && (
+                <div className="rounded-3xl border border-stone-200 bg-white p-6 shadow-xs">
                   <div className="flex items-center gap-2 text-[#0F2926]">
                     <Activity className="h-5 w-5 text-emerald-700" />
                     <h2 className="font-serif-display text-lg font-bold">
@@ -443,12 +573,19 @@ export function AdminDashboard() {
                     ))}
                   </div>
                 </div>
+                )}
 
-                <div className="rounded-3xl border border-stone-200 bg-white p-6 shadow-xs lg:col-span-8">
+                {tab === 'audit' && (
+                <div className="rounded-3xl border border-stone-200 bg-white p-6 shadow-xs">
                   <h2 className="font-serif-display text-lg font-bold text-[#0F2926]">
                     Recent System Audit Trail
                   </h2>
                   <div className="mt-4 space-y-2.5 max-h-[420px] overflow-y-auto pr-1">
+                    {data.auditLogs.length === 0 && (
+                      <p className="rounded-xl bg-[#FAF8F5] px-4 py-8 text-center text-sm text-stone-500">
+                        No audit events have been recorded yet.
+                      </p>
+                    )}
                     {data.auditLogs.map((log) => (
                       <div
                         key={log._id}
@@ -461,6 +598,30 @@ export function AdminDashboard() {
                           </span>
                         </div>
                         <p className="mt-1 text-stone-700">{log.details}</p>
+                        <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-stone-500">
+                          <span className="font-mono">Event ID: {log._id}</span>
+                          <button
+                            type="button"
+                            aria-label={`Copy audit event ID ${log._id}`}
+                            title="Copy event ID"
+                            onClick={(event) => handleCopyAuditEventId(event, log._id)}
+                            className="rounded p-1 text-stone-500 transition-colors hover:bg-stone-200 hover:text-[#0F2926]"
+                          >
+                            {auditCopyFeedback?.eventId === log._id && !auditCopyFeedback.error ? (
+                              <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                            ) : (
+                              <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                            )}
+                          </button>
+                          {auditCopyFeedback?.eventId === log._id && (
+                            <span
+                              role={auditCopyFeedback.error ? 'alert' : 'status'}
+                              className={auditCopyFeedback.error ? 'text-red-700' : 'text-emerald-700'}
+                            >
+                              {auditCopyFeedback.message}
+                            </span>
+                          )}
+                        </div>
                         <p className="mt-0.5 text-[11px] text-stone-500">
                           Actor: {log.actorEmail} ({log.actorRole})
                         </p>
@@ -468,11 +629,55 @@ export function AdminDashboard() {
                     ))}
                   </div>
                 </div>
+                )}
+              </div>
+            )}
+
+            {pendingResortStatus && (
+              <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+                <section
+                  role="dialog"
+                  aria-modal="true"
+                  aria-labelledby="resort-status-dialog-title"
+                  className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl"
+                >
+                  <h2
+                    id="resort-status-dialog-title"
+                    className="font-serif-display text-xl font-bold text-[#0F2926]"
+                  >
+                    Confirm resort status change
+                  </h2>
+                  <p className="mt-3 text-sm text-stone-700">
+                    Change <strong>{pendingResortStatus.name}</strong> from{' '}
+                    <strong className="capitalize">{pendingResortStatus.currentStatus}</strong> to{' '}
+                    <strong className="capitalize">{pendingResortStatus.requestedStatus}</strong>?
+                  </p>
+                  <div className="mt-6 flex justify-end gap-3">
+                    <button
+                      type="button"
+                      disabled={updatingResortStatus}
+                      onClick={() => setPendingResortStatus(null)}
+                      className="rounded-full border border-stone-300 px-4 py-2 text-sm font-semibold text-stone-700 disabled:opacity-50"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      disabled={updatingResortStatus}
+                      onClick={handleResortStatus}
+                      className="rounded-full bg-[#0F2926] px-4 py-2 text-sm font-semibold text-white disabled:cursor-wait disabled:opacity-60"
+                    >
+                      {updatingResortStatus ? 'Updating…' : 'Confirm'}
+                    </button>
+                  </div>
+                </section>
               </div>
             )}
           </>
         )
       )}
     </DashboardShell>
+    </AdminLayout>
   );
 }
+

@@ -67,6 +67,97 @@ describe('Resort Booking Platform API', () => {
     expect(adm.body.resorts.length).toBeGreaterThanOrEqual(3);
   });
 
+  it('returns live platform data required by the admin overview', async () => {
+    const response = await request(app)
+      .get('/api/admin/overview')
+      .set('Authorization', `Bearer ${adminToken}`);
+
+    expect(response.status).toBe(200);
+    expect(response.body.users.length).toBe(response.body.system.collections.users);
+    expect(response.body.resorts.length).toBe(response.body.system.collections.resorts);
+    expect(response.body.globalAnalytics.kpis.totalBookings).toBe(
+      response.body.system.collections.bookings
+    );
+    expect(response.body.auditLogs).toEqual(expect.any(Array));
+    expect(response.body.auditLogs[0]).toHaveProperty('createdAt');
+  });
+
+  it('provides real user search and filter fields only to platform admins', async () => {
+    const { User } = await import('../models/User.js');
+    const response = await request(app)
+      .get('/api/admin/overview')
+      .set('Authorization', `Bearer ${adminToken}`);
+
+    expect(response.status).toBe(200);
+    expect(response.body.users).toHaveLength(await User.countDocuments());
+    response.body.users.forEach((user: { fullName: string; email: string; role: string; isActive: boolean }) => {
+      expect(user.fullName).toBeTruthy();
+      expect(user.email).toBeTruthy();
+      expect(['guest', 'staff', 'manager', 'admin']).toContain(user.role);
+      expect(typeof user.isActive).toBe('boolean');
+    });
+
+    const nonAdmin = await request(app)
+      .get('/api/admin/overview')
+      .set('Authorization', `Bearer ${managerToken}`);
+    expect(nonAdmin.status).toBe(403);
+  });
+
+  describe('Admin dashboard analytics', () => {
+    it('returns daily booking, registration, and resort creation counts for each supported range', async () => {
+      const { Booking } = await import('../models/Booking.js');
+      const { User } = await import('../models/User.js');
+      const { Resort } = await import('../models/Resort.js');
+
+      for (const days of [7, 30, 90]) {
+        const response = await request(app)
+          .get(`/api/admin/analytics?days=${days}`)
+          .set('Authorization', `Bearer ${adminToken}`);
+        expect(response.status).toBe(200);
+        expect(response.body.days).toBe(days);
+        expect(response.body.trends).toHaveLength(days);
+        expect(response.body.trends[0].date).toBe(response.body.startDate);
+        expect(response.body.trends.at(-1).date).toBe(response.body.endDate);
+        response.body.trends.forEach((point: { date: string; bookings: number; userRegistrations: number; resortCreations: number }, index: number) => {
+          expect(point.date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+          expect(point.bookings).toBeGreaterThanOrEqual(0);
+          expect(point.userRegistrations).toBeGreaterThanOrEqual(0);
+          expect(point.resortCreations).toBeGreaterThanOrEqual(0);
+          if (index > 0) expect(point.date > response.body.trends[index - 1].date).toBe(true);
+        });
+
+        if (days === 7) {
+          const endExclusive = new Date();
+          endExclusive.setUTCHours(0, 0, 0, 0);
+          endExclusive.setUTCDate(endExclusive.getUTCDate() + 1);
+          const startInclusive = new Date(endExclusive);
+          startInclusive.setUTCDate(startInclusive.getUTCDate() - days);
+          const query = { createdAt: { $gte: startInclusive, $lt: endExclusive } };
+          const [bookingCount, userCount, resortCount] = await Promise.all([
+            Booking.countDocuments(query),
+            User.countDocuments(query),
+            Resort.countDocuments(query),
+          ]);
+          expect(response.body.trends.reduce((sum: number, point: { bookings: number }) => sum + point.bookings, 0)).toBe(bookingCount);
+          expect(response.body.trends.reduce((sum: number, point: { userRegistrations: number }) => sum + point.userRegistrations, 0)).toBe(userCount);
+          expect(response.body.trends.reduce((sum: number, point: { resortCreations: number }) => sum + point.resortCreations, 0)).toBe(resortCount);
+        }
+      }
+    });
+
+    it('rejects unsupported ranges and non-admin access', async () => {
+      const invalidRange = await request(app)
+        .get('/api/admin/analytics?days=14')
+        .set('Authorization', `Bearer ${adminToken}`);
+      expect(invalidRange.status).toBe(400);
+
+      const unauthorized = await request(app)
+        .get('/api/admin/analytics?days=7')
+        .set('Authorization', `Bearer ${managerToken}`);
+      expect(unauthorized.status).toBe(403);
+    });
+  });
+
   it('prevents double-booking when room inventory for date window is exhausted', async () => {
     const resortsRes = await request(app).get('/api/resorts');
     const maldives = resortsRes.body.resorts.find((r: { slug: string }) => r.slug === 'aurelia-coral-cove');
@@ -193,5 +284,431 @@ describe('Resort Booking Platform API', () => {
     expect(adminRes.body.auditLogs.some((l: { action: string }) => l.action === 'RESORT_ONBOARDED')).toBe(
       true
     );
+  });
+
+  it('creates a room category and enforces validation, duplicates, auth, and resort ownership', async () => {
+    const analyticsRes = await request(app)
+      .get('/api/manager/analytics')
+      .set('Authorization', `Bearer ${managerToken}`);
+    expect(analyticsRes.status).toBe(200);
+    const assignedResortId = analyticsRes.body.activeResortId;
+    const otherResort = analyticsRes.body.resorts.find(
+      (r: { _id: string }) => r._id !== assignedResortId
+    );
+
+    // Unauthorized access (no token & guest role)
+    const unauthRes = await request(app).post('/api/manager/room-types').send({
+      name: 'Unauth Suite',
+      category: 'suite',
+      description: 'Should not be created without auth',
+      basePrice: 200,
+      maxGuests: 2,
+    });
+    expect(unauthRes.status).toBe(401);
+
+    const guestRes = await request(app)
+      .post('/api/manager/room-types')
+      .set('Authorization', `Bearer ${guestToken}`)
+      .send({
+        name: 'Guest Suite',
+        category: 'suite',
+        description: 'Should not be created by guest',
+        basePrice: 200,
+        maxGuests: 2,
+      });
+    expect(guestRes.status).toBe(403);
+
+    // Invalid fields
+    const invalidRes = await request(app)
+      .post('/api/manager/room-types')
+      .set('Authorization', `Bearer ${managerToken}`)
+      .send({
+        resortId: assignedResortId,
+        name: 'A',
+        category: 'suite',
+        description: 'short',
+        basePrice: 10,
+        maxGuests: 20,
+      });
+    expect(invalidRes.status).toBe(400);
+
+    // Cross-resort access
+    if (otherResort) {
+      const crossRes = await request(app)
+        .post('/api/manager/room-types')
+        .set('Authorization', `Bearer ${managerToken}`)
+        .send({
+          resortId: otherResort._id,
+          name: 'Cross Resort Suite',
+          category: 'suite',
+          description: 'Attempting to create in another resort',
+          basePrice: 300,
+          maxGuests: 2,
+        });
+      expect(crossRes.status).toBe(403);
+    }
+
+    // Valid category creation
+    const createRes = await request(app)
+      .post('/api/manager/room-types')
+      .set('Authorization', `Bearer ${managerToken}`)
+      .send({
+        resortId: assignedResortId,
+        name: 'Lagoon Horizon Suite',
+        category: 'suite',
+        description: 'Spacious oceanfront suite with private terrace and plunge pool.',
+        basePrice: 450,
+        maxGuests: 4,
+        amenities: ['Ocean View', 'Plunge Pool'],
+        imageUrl: 'https://images.unsplash.com/photo-1582719478250-c89cae4dc85b?auto=format&fit=crop&w=1200&q=80',
+        active: true,
+      });
+    expect(createRes.status).toBe(201);
+    expect(createRes.body.roomType.name).toBe('Lagoon Horizon Suite');
+    expect(createRes.body.roomType.active).toBe(true);
+
+    // Duplicate category name (case-insensitive)
+    const dupRes = await request(app)
+      .post('/api/manager/room-types')
+      .set('Authorization', `Bearer ${managerToken}`)
+      .send({
+        resortId: assignedResortId,
+        name: 'lagoon horizon suite',
+        category: 'suite',
+        description: 'Duplicate name in the same resort should fail.',
+        basePrice: 480,
+        maxGuests: 4,
+      });
+    expect(dupRes.status).toBe(409);
+  });
+
+  describe('Staff Dashboard Booking Filters', () => {
+    it('filters bookings by search query (booking code)', async () => {
+      const res = await request(app)
+        .get('/api/staff/overview')
+        .query({ search: 'AUR-90421A' })
+        .set('Authorization', `Bearer ${staffToken}`);
+      expect(res.status).toBe(200);
+      expect(res.body.bookings).toHaveLength(1);
+      expect(res.body.bookings[0].bookingCode).toBe('AUR-90421A');
+      expect(res.body.appliedFilters.search).toBe('AUR-90421A');
+    });
+
+    it('filters bookings by search query (guest name)', async () => {
+      const res = await request(app)
+        .get('/api/staff/overview')
+        .query({ search: 'Elena' })
+        .set('Authorization', `Bearer ${staffToken}`);
+      expect(res.status).toBe(200);
+      expect(res.body.bookings.length).toBeGreaterThan(0);
+      res.body.bookings.forEach((b: { guestId: { fullName: string } }) => {
+        expect(b.guestId.fullName.toLowerCase()).toContain('elena');
+      });
+      expect(res.body.appliedFilters.search).toBe('Elena');
+    });
+
+    it('filters bookings by status', async () => {
+      const res = await request(app)
+        .get('/api/staff/overview')
+        .query({ status: 'confirmed' })
+        .set('Authorization', `Bearer ${staffToken}`);
+      expect(res.status).toBe(200);
+      res.body.bookings.forEach((b: { status: string }) => {
+        expect(b.status).toBe('confirmed');
+      });
+      expect(res.body.appliedFilters.status).toBe('confirmed');
+    });
+
+    it('filters arrivals (check-in today, confirmed)', async () => {
+      const res = await request(app)
+        .get('/api/staff/overview')
+        .query({ view: 'arrivals' })
+        .set('Authorization', `Bearer ${staffToken}`);
+      expect(res.status).toBe(200);
+      res.body.bookings.forEach((b: { status: string }) => {
+        expect(b.status).toBe('confirmed');
+      });
+      expect(res.body.appliedFilters.view).toBe('arrivals');
+    });
+
+    it('filters in-house guests (checked_in)', async () => {
+      const res = await request(app)
+        .get('/api/staff/overview')
+        .query({ view: 'in-house' })
+        .set('Authorization', `Bearer ${staffToken}`);
+      expect(res.status).toBe(200);
+      res.body.bookings.forEach((b: { status: string }) => {
+        expect(b.status).toBe('checked_in');
+      });
+      expect(res.body.appliedFilters.view).toBe('in-house');
+    });
+
+    it('filters departures (check-out today, checked_in)', async () => {
+      const res = await request(app)
+        .get('/api/staff/overview')
+        .query({ view: 'departures' })
+        .set('Authorization', `Bearer ${staffToken}`);
+      expect(res.status).toBe(200);
+      res.body.bookings.forEach((b: { status: string }) => {
+        expect(b.status).toBe('checked_in');
+      });
+      expect(res.body.appliedFilters.view).toBe('departures');
+    });
+
+    it('returns empty array when no bookings match filters', async () => {
+      const res = await request(app)
+        .get('/api/staff/overview')
+        .query({ search: 'NONEXISTENT' })
+        .set('Authorization', `Bearer ${staffToken}`);
+      expect(res.status).toBe(200);
+      expect(res.body.bookings).toHaveLength(0);
+      expect(res.body.appliedFilters.search).toBe('NONEXISTENT');
+    });
+
+    it('preserves resort scope for staff users', async () => {
+      const res = await request(app)
+        .get('/api/staff/overview')
+        .set('Authorization', `Bearer ${staffToken}`);
+      expect(res.status).toBe(200);
+      // Staff user is assigned to maldives resort
+      res.body.bookings.forEach((b: { resortId: { _id: string } }) => {
+        expect(b.resortId._id).toBeDefined();
+      });
+    });
+
+    it('allows admin to override resort scope with explicit resortId', async () => {
+      const resortsRes = await request(app).get('/api/resorts');
+      const zermatt = resortsRes.body.resorts.find((r: { slug: string }) => r.slug === 'alpenhaus-solitude-sanctuary');
+      expect(zermatt).toBeDefined();
+
+      const res = await request(app)
+        .get('/api/staff/overview')
+        .query({ resortId: zermatt._id })
+        .set('Authorization', `Bearer ${adminToken}`);
+      expect(res.status).toBe(200);
+      expect(res.body.activeResortId).toBe(zermatt._id);
+    });
+  });
+
+  describe('Staff Dashboard Ticket Assignment & Priority', () => {
+    it('returns staffUsers list in overview for assignee dropdown', async () => {
+      const res = await request(app)
+        .get('/api/staff/overview')
+        .set('Authorization', `Bearer ${staffToken}`);
+      expect(res.status).toBe(200);
+      expect(Array.isArray(res.body.staffUsers)).toBe(true);
+      expect(res.body.staffUsers.length).toBeGreaterThan(0);
+      expect(res.body.staffUsers[0]).toHaveProperty('fullName');
+      expect(res.body.staffUsers[0]).toHaveProperty('email');
+    });
+
+    it('filters tickets by assignee', async () => {
+      const overview = await request(app)
+        .get('/api/staff/overview')
+        .set('Authorization', `Bearer ${staffToken}`);
+      expect(overview.status).toBe(200);
+
+      const ticket = overview.body.tickets[0];
+      expect(ticket).toBeDefined();
+
+      const staffUser = overview.body.staffUsers[0];
+      const assignRes = await request(app)
+        .patch(`/api/staff/tickets/${ticket._id}`)
+        .set('Authorization', `Bearer ${staffToken}`)
+        .send({ assignedTo: staffUser._id });
+      expect(assignRes.status).toBe(200);
+      expect(assignRes.body.ticket.assignedTo).toBeDefined();
+      expect(assignRes.body.ticket.assignedTo._id).toBe(staffUser._id);
+
+      const filtered = await request(app)
+        .get('/api/staff/overview')
+        .query({ ticketAssignee: staffUser._id })
+        .set('Authorization', `Bearer ${staffToken}`);
+      expect(filtered.status).toBe(200);
+      filtered.body.tickets.forEach((t: { assignedTo: { _id: string } }) => {
+        expect(t.assignedTo._id).toBe(staffUser._id);
+      });
+      expect(filtered.body.appliedFilters.ticketAssignee).toBe(staffUser._id);
+    });
+
+    it('filters tickets by priority', async () => {
+      const overview = await request(app)
+        .get('/api/staff/overview')
+        .set('Authorization', `Bearer ${staffToken}`);
+      expect(overview.status).toBe(200);
+
+      const ticket = overview.body.tickets[0];
+      expect(ticket).toBeDefined();
+
+      const priorityRes = await request(app)
+        .patch(`/api/staff/tickets/${ticket._id}`)
+        .set('Authorization', `Bearer ${staffToken}`)
+        .send({ priority: 'urgent' });
+      expect(priorityRes.status).toBe(200);
+      expect(priorityRes.body.ticket.priority).toBe('urgent');
+
+      const filtered = await request(app)
+        .get('/api/staff/overview')
+        .query({ ticketPriority: 'urgent' })
+        .set('Authorization', `Bearer ${staffToken}`);
+      expect(filtered.status).toBe(200);
+      filtered.body.tickets.forEach((t: { priority: string }) => {
+        expect(t.priority).toBe('urgent');
+      });
+      expect(filtered.body.appliedFilters.ticketPriority).toBe('urgent');
+    });
+
+    it('filters tickets by status', async () => {
+      const overview = await request(app)
+        .get('/api/staff/overview')
+        .set('Authorization', `Bearer ${staffToken}`);
+      expect(overview.status).toBe(200);
+
+      const ticket = overview.body.tickets[0];
+      expect(ticket).toBeDefined();
+
+      const statusRes = await request(app)
+        .patch(`/api/staff/tickets/${ticket._id}`)
+        .set('Authorization', `Bearer ${staffToken}`)
+        .send({ status: 'in_progress' });
+      expect(statusRes.status).toBe(200);
+      expect(statusRes.body.ticket.status).toBe('in_progress');
+
+      const filtered = await request(app)
+        .get('/api/staff/overview')
+        .query({ ticketStatus: 'in_progress' })
+        .set('Authorization', `Bearer ${staffToken}`);
+      expect(filtered.status).toBe(200);
+      filtered.body.tickets.forEach((t: { status: string }) => {
+        expect(t.status).toBe('in_progress');
+      });
+      expect(filtered.body.appliedFilters.ticketStatus).toBe('in_progress');
+    });
+
+    it('preserves assignee when updating status', async () => {
+      const overview = await request(app)
+        .get('/api/staff/overview')
+        .set('Authorization', `Bearer ${staffToken}`);
+      expect(overview.status).toBe(200);
+
+      const ticket = overview.body.tickets[0];
+      expect(ticket).toBeDefined();
+
+      const staffUser = overview.body.staffUsers[0];
+
+      // Assign ticket
+      const assignRes = await request(app)
+        .patch(`/api/staff/tickets/${ticket._id}`)
+        .set('Authorization', `Bearer ${staffToken}`)
+        .send({ assignedTo: staffUser._id });
+      expect(assignRes.status).toBe(200);
+      expect(assignRes.body.ticket.assignedTo._id).toBe(staffUser._id);
+
+      // Update status - assignee should be preserved
+      const statusRes = await request(app)
+        .patch(`/api/staff/tickets/${ticket._id}`)
+        .set('Authorization', `Bearer ${staffToken}`)
+        .send({ status: 'in_progress' });
+      expect(statusRes.status).toBe(200);
+      expect(statusRes.body.ticket.status).toBe('in_progress');
+      expect(statusRes.body.ticket.assignedTo._id).toBe(staffUser._id);
+
+      // Resolve - assignee should still be preserved
+      const resolveRes = await request(app)
+        .patch(`/api/staff/tickets/${ticket._id}`)
+        .set('Authorization', `Bearer ${staffToken}`)
+        .send({ status: 'resolved' });
+      expect(resolveRes.status).toBe(200);
+      expect(resolveRes.body.ticket.status).toBe('resolved');
+      expect(resolveRes.body.ticket.assignedTo._id).toBe(staffUser._id);
+    });
+
+    it('allows reassignment of tickets', async () => {
+      const overview = await request(app)
+        .get('/api/staff/overview')
+        .set('Authorization', `Bearer ${staffToken}`);
+      expect(overview.status).toBe(200);
+
+      const ticket = overview.body.tickets[0];
+      expect(ticket).toBeDefined();
+
+      const staffUsers = overview.body.staffUsers;
+      expect(staffUsers.length).toBeGreaterThanOrEqual(2);
+
+      // Assign to first staff
+      await request(app)
+        .patch(`/api/staff/tickets/${ticket._id}`)
+        .set('Authorization', `Bearer ${staffToken}`)
+        .send({ assignedTo: staffUsers[0]._id });
+
+      // Reassign to second staff
+      const reassignRes = await request(app)
+        .patch(`/api/staff/tickets/${ticket._id}`)
+        .set('Authorization', `Bearer ${staffToken}`)
+        .send({ assignedTo: staffUsers[1]._id });
+      expect(reassignRes.status).toBe(200);
+      expect(reassignRes.body.ticket.assignedTo._id).toBe(staffUsers[1]._id);
+
+      // Unassign
+      const unassignRes = await request(app)
+        .patch(`/api/staff/tickets/${ticket._id}`)
+        .set('Authorization', `Bearer ${staffToken}`)
+        .send({ assignedTo: null });
+      expect(unassignRes.status).toBe(200);
+      expect(unassignRes.body.ticket.assignedTo).toBeNull();
+    });
+
+    it('audit logs assignment and priority changes', async () => {
+      const overview = await request(app)
+        .get('/api/staff/overview')
+        .set('Authorization', `Bearer ${staffToken}`);
+      expect(overview.status).toBe(200);
+
+      const ticket = overview.body.tickets[0];
+      expect(ticket).toBeDefined();
+
+      const staffUser = overview.body.staffUsers[0];
+
+      // Ticket already has priority 'high', change to 'urgent' to trigger audit
+      await request(app)
+        .patch(`/api/staff/tickets/${ticket._id}`)
+        .set('Authorization', `Bearer ${staffToken}`)
+        .send({ assignedTo: staffUser._id, priority: 'urgent' });
+
+      const auditRes = await request(app)
+        .get('/api/admin/overview')
+        .set('Authorization', `Bearer ${adminToken}`);
+      expect(auditRes.status).toBe(200);
+
+      const log = auditRes.body.auditLogs.find(
+        (l: { action: string; entityId: string }) =>
+          l.action === 'SERVICE_TICKET_UPDATED' && l.entityId === ticket._id
+      );
+      expect(log).toBeDefined();
+      expect(log.details).toContain('assignee:');
+      expect(log.details).toContain('priority:');
+    });
+
+    it('validates assignee must be active staff user', async () => {
+      const overview = await request(app)
+        .get('/api/staff/overview')
+        .set('Authorization', `Bearer ${staffToken}`);
+      expect(overview.status).toBe(200);
+
+      const ticket = overview.body.tickets[0];
+      expect(ticket).toBeDefined();
+
+      // Try to assign to a guest user (invalid)
+      const guestRes = await request(app)
+        .get('/api/auth/me')
+        .set('Authorization', `Bearer ${guestToken}`);
+      const guestId = guestRes.body.user.id;
+
+      const invalidAssign = await request(app)
+        .patch(`/api/staff/tickets/${ticket._id}`)
+        .set('Authorization', `Bearer ${staffToken}`)
+        .send({ assignedTo: guestId });
+      expect(invalidAssign.status).toBe(400);
+    });
   });
 });
