@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { Resort } from '../models/Resort.js';
 import { RoomType } from '../models/RoomType.js';
+import { parseAccessibilityFeatureQuery } from '../config/accessibility.js';
 import { asyncHandler, AppError } from '../middleware/errorHandler.js';
 import {
   AVAILABLE_ADDONS,
@@ -22,6 +23,7 @@ router.get(
   '/',
   asyncHandler(async (req, res) => {
     const { search, status } = req.query;
+    const accessibilityFeatures = parseAccessibilityFeatureQuery(req.query.accessibility);
     const filter: Record<string, unknown> = {};
     filter.status = status && typeof status === 'string' ? status : 'active';
 
@@ -32,9 +34,15 @@ router.get(
 
     const resorts = await Resort.find(filter).sort({ rating: -1, createdAt: -1 }).lean();
 
-    const roomTypes = await RoomType.find({
+    const roomTypeFilter: Record<string, unknown> = {
       resortId: { $in: resorts.map((r) => r._id) },
-    })
+    };
+    if (accessibilityFeatures.length > 0) {
+      roomTypeFilter.active = true;
+      roomTypeFilter.accessibilityFeatures = { $all: accessibilityFeatures };
+    }
+
+    const roomTypes = await RoomType.find(roomTypeFilter)
       .select('resortId basePrice maxGuests')
       .lean();
 
@@ -53,7 +61,12 @@ router.get(
       }
     }
 
-    const enriched = resorts.map((r) => {
+    const matchingResorts =
+      accessibilityFeatures.length > 0
+        ? resorts.filter((resort) => priceMap.has(resort._id.toString()))
+        : resorts;
+
+    const enriched = matchingResorts.map((r) => {
       const meta = priceMap.get(r._id.toString());
       return {
         ...r,
@@ -70,6 +83,7 @@ router.get(
 router.get(
   '/:idOrSlug',
   asyncHandler(async (req, res) => {
+    const accessibilityFeatures = parseAccessibilityFeatureQuery(req.query.accessibility);
     const rawIdOrSlug = req.params.idOrSlug;
     const idOrSlug = Array.isArray(rawIdOrSlug) ? rawIdOrSlug[0] : rawIdOrSlug;
     const isObjectId = /^[0-9a-fA-F]{24}$/.test(idOrSlug);
@@ -79,7 +93,12 @@ router.get(
       throw new AppError(404, 'Resort not found.');
     }
 
-    const roomTypes = await RoomType.find({ resortId: resort._id }).sort({ basePrice: 1 }).lean();
+    const roomTypeFilter: Record<string, unknown> = { resortId: resort._id };
+    if (accessibilityFeatures.length > 0) {
+      roomTypeFilter.active = true;
+      roomTypeFilter.accessibilityFeatures = { $all: accessibilityFeatures };
+    }
+    const roomTypes = await RoomType.find(roomTypeFilter).sort({ basePrice: 1 }).lean();
 
     const checkInParam = req.query.checkIn as string | undefined;
     const checkOutParam = req.query.checkOut as string | undefined;
