@@ -624,6 +624,27 @@ describe('Resort Booking Platform API', () => {
       ]);
     });
 
+    it('provides matching booking details in the queue and both upcoming lists', async () => {
+      const { body } = await request(app).get('/api/staff/overview')
+        .set('Authorization', `Bearer ${staffToken}`).expect(200);
+      for (const booking of [body.upcomingArrivals[0], body.upcomingDepartures[0]]) {
+        const queued = body.bookings.find((item: { _id: string }) => item._id === booking._id);
+        expect(booking).toMatchObject({
+          bookingCode: queued.bookingCode, guestsCount: queued.guestsCount,
+          checkIn: queued.checkIn, checkOut: queued.checkOut, status: queued.status,
+          guestId: { fullName: queued.guestId.fullName },
+          roomId: { roomNumber: queued.roomId.roomNumber },
+          roomTypeId: { name: queued.roomTypeId.name },
+        });
+      }
+    });
+
+    it('denies staff requests for booking details at another resort', async () => {
+      const other = await Resort.findOne({ slug: 'alpenhaus-solitude-sanctuary' }).orFail();
+      await request(app).get('/api/staff/overview').query({ resortId: other.id })
+        .set('Authorization', `Bearer ${staffToken}`).expect(403);
+    });
+
     it('lists confirmed resort arrivals nearest first independently of queue filters', async () => {
       const lastDay = new Date();
       lastDay.setUTCDate(lastDay.getUTCDate() + 6);
