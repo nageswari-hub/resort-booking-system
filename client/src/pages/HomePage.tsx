@@ -12,9 +12,16 @@ import {
   UserCheck,
   Users,
 } from 'lucide-react';
+import { ComparisonDialog } from '../components/ComparisonDialog';
 import { apiRequest } from '../lib/api';
 import { formatCurrency, toDateInputValue } from '../lib/format';
+import {
+  formatComparisonValue,
+  MAX_COMPARISON_ITEMS,
+  toggleComparisonSelection,
+} from '../lib/resortComparison.js';
 import { Resort } from '../types';
+import type { ComparisonOption } from '../components/ComparisonDialog';
 
 export function HomePage() {
   const [resorts, setResorts] = useState<Resort[]>([]);
@@ -23,6 +30,9 @@ export function HomePage() {
   const [checkIn, setCheckIn] = useState(toDateInputValue(3));
   const [checkOut, setCheckOut] = useState(toDateInputValue(7));
   const [guests, setGuests] = useState(2);
+  const [selectedCompareIds, setSelectedCompareIds] = useState<string[]>([]);
+  const [isCompareOpen, setIsCompareOpen] = useState(false);
+  const [compareError, setCompareError] = useState('');
 
   const loadResorts = async (query = '') => {
     setLoading(true);
@@ -41,8 +51,62 @@ export function HomePage() {
 
   const handleSearch = (e: React.FormEvent) => {
     e.preventDefault();
+    setSelectedCompareIds([]);
+    setCompareError('');
     loadResorts(search);
   };
+
+  const handleToggleResortComparison = (resortId: string) => {
+    const alreadySelected = selectedCompareIds.includes(resortId);
+    if (!alreadySelected && selectedCompareIds.length >= MAX_COMPARISON_ITEMS) {
+      setCompareError(`Compare up to ${MAX_COMPARISON_ITEMS} resorts at a time.`);
+      return;
+    }
+
+    setCompareError('');
+    setSelectedCompareIds((current) => toggleComparisonSelection(current, resortId));
+  };
+
+  const selectedResorts = selectedCompareIds
+    .map((id) => resorts.find((resort) => resort._id === id))
+    .filter((resort): resort is Resort => Boolean(resort));
+  const resortComparisonOptions: ComparisonOption[] = selectedResorts.map((resort) => ({
+    id: resort._id,
+    name: resort.name,
+    rows: [
+      {
+        label: 'Location',
+        value: formatComparisonValue([resort.location, resort.country].filter(Boolean).join(', ')),
+      },
+      {
+        label: 'Guest rating',
+        value: formatComparisonValue(resort.rating > 0 ? resort.rating.toFixed(1) : null),
+      },
+      {
+        label: 'Starting price / night',
+        value:
+          resort.startingPrice && resort.startingPrice > 0
+            ? formatCurrency(resort.startingPrice)
+            : formatComparisonValue(null),
+      },
+      {
+        label: 'Maximum guests',
+        value: resort.roomTypesCount ? formatComparisonValue(resort.maxGuests) : 'Not available',
+      },
+      {
+        label: 'Room types',
+        value: resort.roomTypesCount
+          ? formatComparisonValue(resort.roomTypesCount)
+          : formatComparisonValue(null),
+      },
+      {
+        label: 'Amenities',
+        value: resort.amenities?.length
+          ? formatComparisonValue(resort.amenities.join(', '))
+          : formatComparisonValue(null),
+      },
+    ],
+  }));
 
   return (
     <div>
@@ -147,6 +211,43 @@ export function HomePage() {
           </p>
         </div>
 
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-stone-200 bg-white p-4">
+          <div>
+            <p className="text-sm font-semibold text-[#0F2926]">Compare resorts</p>
+            <p className="text-xs text-stone-600">
+              Select 2-{MAX_COMPARISON_ITEMS} resorts to compare their details.
+              {selectedCompareIds.length > 0 && ` ${selectedCompareIds.length} selected.`}
+            </p>
+            {compareError && (
+              <p role="alert" className="mt-1 text-xs text-rose-700">
+                {compareError}
+              </p>
+            )}
+          </div>
+          <div className="flex items-center gap-2">
+            {selectedCompareIds.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedCompareIds([]);
+                  setCompareError('');
+                }}
+                className="rounded-full border border-stone-300 px-4 py-2 text-xs font-semibold text-stone-700 hover:bg-stone-100"
+              >
+                Clear
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setIsCompareOpen(true)}
+              disabled={selectedResorts.length < 2}
+              className="rounded-full bg-[#0F2926] px-4 py-2 text-xs font-semibold text-white hover:bg-[#173D38] disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              Compare selected
+            </button>
+          </div>
+        </div>
+
         {loading ? (
           <div className="mt-8 grid gap-6 md:grid-cols-3">
             {[1, 2, 3].map((i) => (
@@ -168,60 +269,77 @@ export function HomePage() {
           </div>
         ) : (
           <div className="mt-8 grid gap-7 md:grid-cols-2 lg:grid-cols-3">
-            {resorts.map((resort) => (
-              <Link
-                key={resort._id}
-                to={`/resorts/${resort.slug}?checkIn=${checkIn}&checkOut=${checkOut}&guests=${guests}`}
-                className="group overflow-hidden rounded-3xl border border-stone-200/80 bg-white shadow-xs transition-all hover:-translate-y-1 hover:shadow-xl"
-              >
-                <div className="relative h-56 overflow-hidden">
-                  <img
-                    src={resort.heroImage}
-                    alt={resort.name}
-                    className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-105"
-                  />
-                  <div className="absolute top-3 right-3 inline-flex items-center gap-1 rounded-full bg-white/95 px-2.5 py-1 text-xs font-semibold text-[#0F2926] shadow-sm">
-                    <Star className="h-3.5 w-3.5 fill-[#C59B5F] text-[#C59B5F]" />
-                    {resort.rating.toFixed(1)}
-                  </div>
-                </div>
-                <div className="p-6">
-                  <div className="flex items-center gap-1.5 text-xs font-medium text-[#9E7840]">
-                    <MapPin className="h-3.5 w-3.5" />
-                    {resort.location}, {resort.country}
-                  </div>
-                  <h3 className="mt-1.5 font-serif-display text-xl font-bold text-[#0F2926]">
-                    {resort.name}
-                  </h3>
-                  <p className="mt-2 line-clamp-2 text-sm text-stone-600">{resort.tagline}</p>
-
-                  <div className="mt-4 flex flex-wrap gap-1.5">
-                    {resort.amenities.slice(0, 3).map((a) => (
-                      <span
-                        key={a}
-                        className="rounded-full bg-[#FAF8F5] px-2.5 py-1 text-[11px] font-medium text-stone-700"
-                      >
-                        {a}
-                      </span>
-                    ))}
-                  </div>
-
-                  <div className="mt-5 flex items-center justify-between border-t border-stone-100 pt-4">
-                    <div>
-                      <span className="text-xs text-stone-500">From</span>
-                      <p className="text-lg font-bold text-[#0F2926]">
-                        {formatCurrency(resort.startingPrice || 0)}
-                        <span className="text-xs font-normal text-stone-500"> / night</span>
-                      </p>
+            {resorts.map((resort) => {
+              const isSelected = selectedCompareIds.includes(resort._id);
+              const resortUrl = `/resorts/${resort.slug}?checkIn=${checkIn}&checkOut=${checkOut}&guests=${guests}`;
+              return (
+                <article
+                  key={resort._id}
+                  className="overflow-hidden rounded-3xl border border-stone-200/80 bg-white shadow-xs transition-all hover:-translate-y-1 hover:shadow-xl"
+                >
+                  <Link to={resortUrl} className="group block">
+                    <div className="relative h-56 overflow-hidden">
+                      <img
+                        src={resort.heroImage}
+                        alt={resort.name}
+                        className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-105"
+                      />
+                      <div className="absolute right-3 top-3 inline-flex items-center gap-1 rounded-full bg-white/95 px-2.5 py-1 text-xs font-semibold text-[#0F2926] shadow-sm">
+                        <Star className="h-3.5 w-3.5 fill-[#C59B5F] text-[#C59B5F]" />
+                        {resort.rating.toFixed(1)}
+                      </div>
                     </div>
-                    <span className="inline-flex items-center gap-1 rounded-full bg-[#0F2926] px-4 py-2 text-xs font-semibold text-white group-hover:bg-[#173D38]">
-                      Check Availability
-                      <ArrowRight className="h-3.5 w-3.5" />
-                    </span>
+                    <div className="p-6 pb-0">
+                      <div className="flex items-center gap-1.5 text-xs font-medium text-[#9E7840]">
+                        <MapPin className="h-3.5 w-3.5" />
+                        {resort.location}, {resort.country}
+                      </div>
+                      <h3 className="mt-1.5 font-serif-display text-xl font-bold text-[#0F2926]">
+                        {resort.name}
+                      </h3>
+                      <p className="mt-2 line-clamp-2 text-sm text-stone-600">{resort.tagline}</p>
+                      <div className="mt-4 flex flex-wrap gap-1.5">
+                        {resort.amenities.slice(0, 3).map((amenity) => (
+                          <span
+                            key={amenity}
+                            className="rounded-full bg-[#FAF8F5] px-2.5 py-1 text-[11px] font-medium text-stone-700"
+                          >
+                            {amenity}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  </Link>
+                  <div className="px-6 pb-6">
+                    <div className="mt-5 flex items-center justify-between border-t border-stone-100 pt-4">
+                      <div>
+                        <span className="text-xs text-stone-500">From</span>
+                        <p className="text-lg font-bold text-[#0F2926]">
+                          {formatCurrency(resort.startingPrice || 0)}
+                          <span className="text-xs font-normal text-stone-500"> / night</span>
+                        </p>
+                      </div>
+                      <Link
+                        to={resortUrl}
+                        className="inline-flex items-center gap-1 rounded-full bg-[#0F2926] px-4 py-2 text-xs font-semibold text-white hover:bg-[#173D38]"
+                      >
+                        Check Availability
+                        <ArrowRight className="h-3.5 w-3.5" />
+                      </Link>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleToggleResortComparison(resort._id)}
+                      disabled={!isSelected && selectedCompareIds.length >= MAX_COMPARISON_ITEMS}
+                      aria-pressed={isSelected}
+                      className="mt-4 w-full rounded-full border border-[#0F2926] px-4 py-2 text-xs font-semibold text-[#0F2926] hover:bg-[#FAF8F5] disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      {isSelected ? 'Remove from comparison' : 'Add to comparison'}
+                    </button>
                   </div>
-                </div>
-              </Link>
-            ))}
+                </article>
+              );
+            })}
           </div>
         )}
       </section>
@@ -283,6 +401,13 @@ export function HomePage() {
           </div>
         </div>
       </section>
+      {isCompareOpen && selectedResorts.length >= 2 && (
+        <ComparisonDialog
+          title="Compare resorts"
+          options={resortComparisonOptions}
+          onClose={() => setIsCompareOpen(false)}
+        />
+      )}
     </div>
   );
 }
