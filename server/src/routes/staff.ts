@@ -39,6 +39,10 @@ router.get(
   '/overview',
   asyncHandler(async (req, res) => {
     const requestedResortId = req.query.resortId as string | undefined;
+    const staffScope = req.user?.role === 'staff';
+    if (staffScope && (!req.user?.assignedResortId || (requestedResortId && requestedResortId !== req.user.assignedResortId))) {
+      throw new AppError(403, 'An assigned resort is required to view its bookings.');
+    }
     const resortId = getScopedResortId(req, requestedResortId);
 
     const resortFilter = resortId ? { resortId } : {};
@@ -109,9 +113,10 @@ router.get(
     endOfWeek.setUTCDate(endOfWeek.getUTCDate() + 7);
     const upcoming = (field: 'checkIn' | 'checkOut', status: string) =>
       Booking.find({ ...resortFilter, status, [field]: { $gte: startOfToday, $lt: endOfWeek } })
-        .select('bookingCode guestId roomId checkIn checkOut status')
+        .select('bookingCode guestId roomId roomTypeId guestsCount checkIn checkOut status')
         .populate('guestId', 'fullName')
         .populate('roomId', 'roomNumber')
+        .populate('roomTypeId', 'name')
         .sort({ [field]: 1, bookingCode: 1 })
         .lean();
     const [upcomingArrivals, upcomingDepartures, checkIns, checkouts, pendingTickets,
@@ -121,7 +126,7 @@ router.get(
       Booking.countDocuments({ ...resortFilter, checkedInAt: today }),
       Booking.countDocuments({ ...resortFilter, checkedOutAt: today }),
       ServiceRequest.countDocuments({ ...resortFilter, status: { $ne: 'resolved' } }),
-      Resort.find({ status: { $ne: 'archived' } }).select('name location').lean(),
+      Resort.find({ status: { $ne: 'archived' }, ...(staffScope ? { _id: resortId } : {}) }).select('name location').lean(),
       Booking.find(bookingQuery)
         .populate('guestId', 'fullName email phone')
         .populate('roomTypeId', 'name category')

@@ -1,4 +1,4 @@
-import { useEffect, useState, useMemo } from 'react';
+import { useEffect, useState, useMemo, useRef } from 'react';
 import {
   BedDouble,
   CheckCircle2,
@@ -38,14 +38,15 @@ interface StaffUser {
   email: string;
 }
 
-type UpcomingBooking = Pick<Booking, '_id' | 'bookingCode' | 'checkIn' | 'checkOut' | 'status'> & {
-  guestId: { fullName: string } | null;
+type BookingDetails = Pick<Booking, '_id' | 'bookingCode' | 'checkIn' | 'checkOut' | 'status' | 'guestsCount'> & {
+  guestId: string | { fullName: string } | null;
   roomId: { roomNumber: string } | null;
+  roomTypeId: { name: string } | null;
 };
 
 interface StaffOverview {
-  upcomingArrivals: UpcomingBooking[];
-  upcomingDepartures: UpcomingBooking[];
+  upcomingArrivals: BookingDetails[];
+  upcomingDepartures: BookingDetails[];
   operations: {
     expectedArrivals: number;
     expectedDepartures: number;
@@ -223,6 +224,21 @@ export function StaffDashboard() {
   });
 
   // Confirmation dialog state
+  const [details, setDetails] = useState<BookingDetails | null>(null);
+  const detailsDialog = useRef<HTMLDialogElement>(null);
+  const viewDetails = (booking: BookingDetails) => (
+    <button
+      type="button"
+      aria-haspopup="dialog"
+      onClick={() => {
+        setDetails(booking);
+        detailsDialog.current?.showModal();
+      }}
+      className="cursor-pointer whitespace-nowrap rounded-full border border-stone-300 px-3 py-1.5 text-xs font-semibold text-[#0F2926] hover:bg-stone-100"
+    >
+      View Details
+    </button>
+  );
   const [pendingCheckIn, setPendingCheckIn] = useState<Booking | null>(null);
   const [pendingCheckOut, setPendingCheckOut] = useState<Booking | null>(null);
   const [actionLoading, setActionLoading] = useState<string | null>(null);
@@ -486,7 +502,7 @@ export function StaffDashboard() {
               <table aria-label={title} className="w-full whitespace-nowrap text-left text-sm">
                 <thead className="sticky top-0 bg-[#FAF8F5] text-xs uppercase tracking-wider text-stone-500">
                   <tr>
-                    {[column, 'Guest', 'Booking code', 'Room', 'Status'].map(label => (
+                    {[column, 'Guest', 'Booking code', 'Room', 'Status', 'Details'].map(label => (
                       <th key={label} className="px-5 py-3.5">{label}</th>
                     ))}
                   </tr>
@@ -495,10 +511,11 @@ export function StaffDashboard() {
                   {rows.map(booking => (
                     <tr key={booking._id} className="hover:bg-stone-50/70">
                       <td className="px-5 py-4">{formatDateShort(booking[field])}</td>
-                      <td className="px-5 py-4 font-semibold text-[#0F2926]">{booking.guestId?.fullName || 'Guest'}</td>
+                      <td className="px-5 py-4 font-semibold text-[#0F2926]">{typeof booking.guestId === 'object' && booking.guestId?.fullName || 'Guest'}</td>
                       <td className="px-5 py-4 font-mono text-xs font-bold text-[#9E7840]">{booking.bookingCode}</td>
                       <td className="px-5 py-4">{booking.roomId?.roomNumber || 'Unassigned'}</td>
                       <td className="px-5 py-4"><StatusBadge status={booking.status} /></td>
+                      <td className="px-5 py-4">{viewDetails(booking)}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -800,7 +817,8 @@ export function StaffDashboard() {
                       <td className="px-5 py-4">
                         <StatusBadge status={b.status} />
                       </td>
-                      <td className="px-5 py-4 text-right">
+                      <td className="space-x-2 whitespace-nowrap px-5 py-4 text-right">
+                        {viewDetails(b)}
                         {b.status === 'confirmed' && (
                           <button
                             onClick={() => handleCheckIn(b)}
@@ -926,6 +944,32 @@ export function StaffDashboard() {
           ))}
         </div>
       )}
+
+      <dialog
+        ref={detailsDialog}
+        aria-labelledby="booking-details-heading"
+        onClose={() => setDetails(null)}
+        className="m-auto w-[calc(100%-2rem)] max-w-md rounded-2xl bg-white p-6 shadow-xl backdrop:bg-black/40"
+      >
+        <div className="flex items-center justify-between">
+          <h3 id="booking-details-heading" className="text-lg font-semibold text-[#0F2926]">Booking Details</h3>
+          <button aria-label="Close booking details" onClick={() => detailsDialog.current?.close()} className="cursor-pointer text-stone-500 hover:text-stone-800">
+            <X className="h-5 w-5" />
+          </button>
+        </div>
+        {details && (
+          <dl className="mt-4 grid grid-cols-[auto_1fr] gap-3 text-sm text-stone-500 [&>dd]:text-right [&>dd]:font-semibold [&>dd]:text-[#0F2926]">
+            <dt>Guest</dt><dd>{typeof details.guestId === 'object' && details.guestId?.fullName || 'Guest'}</dd>
+            <dt>Booking code</dt><dd className="font-mono">{details.bookingCode}</dd>
+            <dt>Room</dt><dd>{details.roomId?.roomNumber || 'Unassigned'}</dd>
+            <dt>Room type</dt><dd>{details.roomTypeId?.name || 'Unavailable'}</dd>
+            <dt>Guest count</dt><dd>{details.guestsCount ?? '—'}</dd>
+            <dt>Arrival date</dt><dd>{formatDateShort(details.checkIn)}</dd>
+            <dt>Departure date</dt><dd>{formatDateShort(details.checkOut)}</dd>
+            <dt>Status</dt><dd><StatusBadge status={details.status} /></dd>
+          </dl>
+        )}
+      </dialog>
 
       {/* Check-in Confirmation Dialog */}
       {pendingCheckIn && (
