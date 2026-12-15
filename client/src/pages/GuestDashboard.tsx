@@ -118,30 +118,34 @@ export function GuestDashboard() {
     }
   };
 
-  const handleSaveSpecialRequests = async (
+  const handleBookingRequest = async (
     e: React.FormEvent<HTMLFormElement>,
-    bookingId: string
+    bookingId: string,
+    lateCheckout = false
   ) => {
     e.preventDefault();
     setSavingRequestId(bookingId);
     setReservationFeedback((current) => ({ ...current, [bookingId]: null }));
     try {
       const { booking } = await apiRequest<{
-        booking: { _id: string; specialRequests?: string };
+        booking: Booking;
       }>(`/bookings/${bookingId}`, {
         method: 'PATCH',
-        body: JSON.stringify({ specialRequests: specialRequestDrafts[bookingId] ?? '' }),
+        body: JSON.stringify(lateCheckout
+          ? { requestedCheckoutTime: new FormData(e.currentTarget).get('requestedCheckoutTime') }
+          : { specialRequests: specialRequestDrafts[bookingId] ?? '' }),
       });
       const savedRequests = booking.specialRequests || '';
       setBookings((current) =>
         current.map((item) =>
-          item._id === bookingId ? { ...item, specialRequests: savedRequests } : item
+          item._id === bookingId ? { ...item, specialRequests: savedRequests,
+            requestedCheckoutTime: booking.requestedCheckoutTime, lateCheckoutStatus: booking.lateCheckoutStatus } : item
         )
       );
-      setSpecialRequestDrafts((current) => ({ ...current, [bookingId]: savedRequests }));
+      if (!lateCheckout) setSpecialRequestDrafts((current) => ({ ...current, [bookingId]: savedRequests }));
       setReservationFeedback((current) => ({
         ...current,
-        [bookingId]: { type: 'success', message: 'Reservation notes saved.' },
+        [bookingId]: { type: 'success', message: lateCheckout ? 'Late checkout requested.' : 'Reservation notes saved.' },
       }));
     } catch (err) {
       setReservationFeedback((current) => ({
@@ -452,7 +456,7 @@ export function GuestDashboard() {
                     <span className="block text-[10px] uppercase tracking-wider text-stone-400">
                       Check-Out
                     </span>
-                    <strong>{formatDateShort(b.checkOut)}</strong>
+                    <strong>{formatDateShort(b.checkOut)}{b.lateCheckoutStatus === 'approved' && ` · ${b.requestedCheckoutTime}`}</strong>
                   </div>
                   <div>
                     <span className="block text-[10px] uppercase tracking-wider text-stone-400">
@@ -475,9 +479,19 @@ export function GuestDashboard() {
                   </div>
                 )}
 
+                {b.status === 'checked_in' && (b.lateCheckoutStatus ? (
+                  <p className="mt-4 text-sm">Late checkout at {b.requestedCheckoutTime} · <StatusBadge status={b.lateCheckoutStatus} /></p>
+                ) : (
+                  <form className="mt-4 flex flex-wrap items-center gap-2 text-sm" onSubmit={e => handleBookingRequest(e, b._id, true)}>
+                    <label>Late checkout after {b.resortId?.checkOutTime}
+                      <input required type="time" name="requestedCheckoutTime" className="ml-2 rounded-lg border border-stone-300 p-2" />
+                    </label>
+                    <button disabled={savingRequestId === b._id} className="rounded-full bg-[#0F2926] px-4 py-2 text-xs font-semibold text-white">Request late checkout</button>
+                  </form>
+                ))}
                 {['confirmed', 'checked_in'].includes(b.status) ? (
                   <form
-                    onSubmit={(e) => handleSaveSpecialRequests(e, b._id)}
+                    onSubmit={(e) => handleBookingRequest(e, b._id)}
                     className="mt-4 border-t border-stone-100 pt-3"
                   >
                     <label

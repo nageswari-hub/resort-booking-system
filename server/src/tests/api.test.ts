@@ -624,6 +624,64 @@ describe('Resort Booking Platform API', () => {
       ]);
     });
 
+    const requestLate = (id: string, requestedCheckoutTime = '15:30') =>
+      request(app).patch(`/api/bookings/${id}`).set('Authorization', `Bearer ${guestToken}`)
+        .send({ requestedCheckoutTime });
+    const decideLate = (id: string, decision = 'approved', token = staffToken) =>
+      request(app).patch(`/api/staff/bookings/${id}/late-checkout`)
+        .set('Authorization', `Bearer ${token}`).send({ decision });
+
+    it('changes only the scheduled checkout time on approval and keeps the stay active', async () => {
+      const stay = await Booking.findOne({ bookingCode: 'AUR-90421A' }).orFail();
+      await requestLate(stay.id, '12:00').expect(400);
+      await requestLate(stay.id, '25:00').expect(400);
+      await requestLate(stay.id).expect(200);
+      expect((await Booking.findById(stay.id))?.checkOut).toEqual(stay.checkOut);
+      const res = await decideLate(stay.id).expect(200);
+      expect(res.body.booking).toMatchObject({
+        status: 'checked_in', lateCheckoutStatus: 'approved',
+        checkOut: stay.checkOut.toISOString().slice(0, 11) + '15:30:00.000Z',
+      });
+      await decideLate(stay.id, 'rejected').expect(409);
+      expect((await Booking.findById(stay.id))?.checkedOutAt).toBeNull();
+    });
+
+    it('blocks same-room conflicts and preserves checkout on rejection', async () => {
+      const stay = await Booking.findOne({ bookingCode: 'AUR-90421A' }).orFail();
+      await requestLate(stay.id).expect(200);
+      await Booking.updateOne({ bookingCode: 'AUR-77102B' }, { roomId: stay.roomId, checkIn: stay.checkOut });
+      await decideLate(stay.id).expect(409);
+      const res = await decideLate(stay.id, 'rejected').expect(200);
+      expect(res.body.booking).toMatchObject({ lateCheckoutStatus: 'rejected', checkOut: stay.checkOut.toISOString() });
+    });
+
+    it('uses approved early arrival times and permits non-overlapping same-day stays', async () => {
+      const stay = await Booking.findOne({ bookingCode: 'AUR-90421A' }).orFail();
+      await requestLate(stay.id, '13:00').expect(200);
+      await Booking.updateOne({ bookingCode: 'AUR-77102B' }, {
+        roomId: stay.roomId, checkIn: stay.checkOut, earlyCheckInStatus: 'approved', requestedArrivalTime: '12:30',
+      });
+      await decideLate(stay.id).expect(409);
+      await Booking.updateOne({ bookingCode: 'AUR-77102B' }, { earlyCheckInStatus: 'rejected' });
+      await decideLate(stay.id).expect(200);
+    });
+
+    it('restricts late checkout decisions to authorized staff and active stays within scope', async () => {
+      const own = await Booking.findOne({ bookingCode: 'AUR-90421A' }).orFail();
+      const other = await Booking.findOne({ bookingCode: 'AUR-55210C' }).orFail();
+      const future = await Booking.findOne({ bookingCode: 'AUR-77102B' }).orFail();
+      await requestLate(future.id).expect(409);
+      await requestLate(own.id).expect(200);
+      await requestLate(other.id).expect(200);
+      const res = await request(app).get('/api/staff/overview').set('Authorization', `Bearer ${staffToken}`).expect(200);
+      expect(res.body.lateCheckouts).toEqual([expect.objectContaining({ _id: own.id, requestedCheckoutTime: '15:30' })]);
+      await decideLate(other.id).expect(404);
+      await decideLate(other.id, 'rejected').expect(404);
+      await decideLate(own.id, 'approved', guestToken).expect(403);
+      await Booking.updateOne({ _id: own.id }, { status: 'checked_out' });
+      await decideLate(own.id).expect(409);
+    });
+
     const pendingEarly = (bookingCode = 'AUR-77102B') => Booking.findOneAndUpdate(
       { bookingCode }, { requestedArrivalTime: '10:30', earlyCheckInStatus: 'pending' }, { new: true }
     ).orFail();
