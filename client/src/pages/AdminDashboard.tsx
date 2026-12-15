@@ -21,6 +21,7 @@ import { apiRequest } from '../lib/api';
 import { filterResortsByName } from '../lib/resortSearch.js';
 import { copyTextToClipboard } from '../lib/clipboard.js';
 import { getAdminOverviewStats, getAdminSection } from '../lib/adminOverview.js';
+import { formatAccountCreatedAt } from '../lib/accountCreatedAt.js';
 import { adminUserRoles, buildAdminUserQuery, sortAdminUsers } from '../lib/adminUserFilters.js';
 import { getAdminUserStatus } from '../lib/adminUserStatus.js';
 import { formatCurrencyExact, formatDateShort } from '../lib/format';
@@ -34,6 +35,7 @@ interface AdminOverviewResponse {
     email: string;
     role: UserRole;
     isActive?: boolean;
+    createdAt?: string | null;
     assignedResortId?: { _id: string; name: string } | null;
   }>;
   recentBookings: Array<{
@@ -598,6 +600,7 @@ export function AdminDashboard() {
                           <th className="px-5 py-3.5">Email</th>
                           <th className="px-5 py-3.5">Role</th>
                           <th className="px-5 py-3.5">Account Status</th>
+                          <th className="whitespace-nowrap px-5 py-3.5">Joined</th>
                           <th className="px-5 py-3.5">Assigned Resort</th>
                         </tr>
                       </thead>
@@ -677,6 +680,9 @@ export function AdminDashboard() {
                             </td>
                             <td className="px-5 py-3.5">
                               <StatusBadge status={getAdminUserStatus(u.isActive)} />
+                            </td>
+                            <td className="whitespace-nowrap px-5 py-3.5 text-xs text-stone-600">
+                              {formatAccountCreatedAt(u.createdAt)}
                             </td>
                             <td className="px-5 py-3.5">
                               <select
