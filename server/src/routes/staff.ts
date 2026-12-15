@@ -119,14 +119,14 @@ router.get(
     endOfWeek.setUTCDate(endOfWeek.getUTCDate() + 7);
     const upcoming = (field: 'checkIn' | 'checkOut', status: string) =>
       Booking.find({ ...resortFilter, status, [field]: { $gte: startOfToday, $lt: endOfWeek } })
-        .select('bookingCode guestId roomId roomTypeId guestsCount checkIn checkOut status')
+        .select('bookingCode guestId roomId roomTypeId guestsCount checkIn checkOut status lateCheckoutStatus requestedCheckoutTime')
         .populate('guestId', guestContactFields)
         .populate('roomId', 'roomNumber')
         .populate('roomTypeId', 'name')
         .sort({ [field]: 1, bookingCode: 1 })
         .lean();
     const [upcomingArrivals, upcomingDepartures, checkIns, checkouts, pendingTickets,
-      earlyCheckIns, specialRequests, resorts, bookings, rooms, tickets, staffUsers] = await Promise.all([
+      earlyCheckIns, lateCheckouts, specialRequests, resorts, bookings, rooms, tickets, staffUsers] = await Promise.all([
       upcoming('checkIn', arrivals.status),
       upcoming('checkOut', departures.status),
       Booking.countDocuments({ ...resortFilter, checkedInAt: today }),
@@ -137,6 +137,12 @@ router.get(
         .populate('guestId', 'fullName')
         .populate('roomId', 'roomNumber housekeepingStatus isActive')
         .sort({ checkIn: 1, requestedArrivalTime: 1 })
+        .lean(),
+      Booking.find({ ...resortFilter, status: 'checked_in', lateCheckoutStatus: { $exists: true } })
+        .select('bookingCode guestId roomId checkOut requestedCheckoutTime lateCheckoutStatus')
+        .populate('guestId', 'fullName')
+        .populate('roomId', 'roomNumber')
+        .sort({ checkOut: 1, requestedCheckoutTime: 1 })
         .lean(),
       Booking.find({ ...resortFilter, status: { $in: ['confirmed', 'checked_in'] }, specialRequests: /\S/ })
         .select('bookingCode guestId specialRequests specialRequestsFulfilled')
@@ -228,6 +234,7 @@ router.get(
       resorts,
       bookings: filteredBookings,
       earlyCheckIns,
+      lateCheckouts,
       specialRequests,
       rooms: filteredRooms,
       roomOptions: {
@@ -255,7 +262,7 @@ router.get(
 );
 
 router.patch(
-  '/bookings/:id/early-check-in',
+  ['/bookings/:id/early-check-in', '/bookings/:id/late-checkout'],
   validateBody(z.object({ decision: z.enum(['approved', 'rejected']) }).strict()),
   asyncHandler(async (req, res) => {
     const { role, assignedResortId } = req.user!;
@@ -263,11 +270,51 @@ router.patch(
     const scope = role === 'admin' ? {} : { resortId: assignedResortId };
     const booking = await Booking.findOne({ _id: req.params.id, ...scope });
     if (!booking) throw new AppError(404, 'Booking not found.');
+    const { decision } = req.body;
+    if (/\/late-checkout\/?$/i.test(req.path)) {
+      const time = booking.requestedCheckoutTime;
+      const day = new Date(booking.checkOut);
+      day.setUTCHours(0, 0, 0, 0);
+      if (booking.status !== 'checked_in' || booking.checkedOutAt || booking.lateCheckoutStatus !== 'pending' ||
+          !time || day.getTime() < new Date().setUTCHours(0, 0, 0, 0)) {
+        throw new AppError(409, 'An active stay with a pending late checkout request is required.');
+      }
+      const checkout = new Date(day);
+      const [hours, minutes] = time.split(':').map(Number);
+      checkout.setUTCHours(hours, minutes);
+      if (decision === 'approved') {
+        const resort = await Resort.findById(booking.resortId).select('checkInTime checkOutTime');
+        if (!resort || time <= resort.checkOutTime || !booking.roomId) {
+          throw new AppError(409, 'The requested checkout time is no longer eligible.');
+        }
+        // Booking dates are normalized to noon. Use the actual arrival time for same-day turnover.
+        const next = await Booking.find({
+          _id: { $ne: booking._id }, resortId: booking.resortId, roomId: booking.roomId,
+          status: { $in: ['confirmed', 'checked_in'] },
+          checkIn: { $lt: new Date(day.getTime() + 86400000) }, checkOut: { $gt: day },
+        }).select('checkIn status earlyCheckInStatus requestedArrivalTime').lean();
+        if (next.some(b => b.status === 'checked_in' || b.checkIn < day ||
+          (b.earlyCheckInStatus === 'approved' && b.requestedArrivalTime ? b.requestedArrivalTime : resort.checkInTime) < time)) {
+          throw new AppError(409, 'Late checkout conflicts with another booking for this room.');
+        }
+      }
+      const updated = await Booking.findOneAndUpdate({
+        _id: booking._id, resortId: booking.resortId, roomId: booking.roomId, checkOut: booking.checkOut,
+        status: 'checked_in', checkedOutAt: null, lateCheckoutStatus: 'pending', requestedCheckoutTime: time,
+      }, { $set: { lateCheckoutStatus: decision, ...(decision === 'approved' && { checkOut: checkout }) } },
+      { new: true }).select('bookingCode status lateCheckoutStatus checkOut');
+      if (!updated) throw new AppError(409, 'The booking changed. Refresh and try again.');
+      await recordAudit({
+        req, action: 'LATE_CHECKOUT_' + decision.toUpperCase(), entityType: 'Booking',
+        entityId: booking.id, details: `Late checkout ${decision} for ${booking.bookingCode} at ${time}`,
+      });
+      res.json({ booking: updated });
+      return;
+    }
     if (booking.status !== 'confirmed' || booking.earlyCheckInStatus !== 'pending' || !booking.requestedArrivalTime) {
       throw new AppError(409, 'This booking has no eligible pending request.');
     }
 
-    const { decision } = req.body;
     if (decision === 'approved') {
       const resort = await Resort.findById(booking.resortId).select('checkInTime status');
       if (!resort || resort.status !== 'active' || booking.requestedArrivalTime >= resort.checkInTime ||
@@ -279,6 +326,13 @@ router.patch(
         isActive: true, housekeepingStatus: 'available',
       });
       if (!ready) throw new AppError(409, 'The assigned room is not ready for early check-in.');
+      const arrival = new Date(booking.checkIn);
+      const [hour, minute] = booking.requestedArrivalTime.split(':').map(Number);
+      arrival.setUTCHours(hour, minute, 0, 0);
+      if (await Booking.exists({
+        roomId: booking.roomId, resortId: booking.resortId, status: 'checked_in',
+        lateCheckoutStatus: 'approved', checkOut: { $gt: arrival },
+      })) throw new AppError(409, 'Early arrival conflicts with an approved late checkout.');
     }
 
     const updated = await Booking.findOneAndUpdate({

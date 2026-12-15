@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { Booking } from '../models/Booking.js';
+import { Resort } from '../models/Resort.js';
 import { asyncHandler, AppError } from '../middleware/errorHandler.js';
 import { requireAuth, requireRole } from '../middleware/auth.js';
 import { validateBody } from '../middleware/validate.js';
@@ -24,7 +25,8 @@ const updateBookingSchema = z
   .object({
     specialRequests: z.string().trim().max(500),
   })
-  .strict();
+  .strict()
+  .or(z.object({ requestedCheckoutTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/) }).strict());
 
 router.use(requireAuth);
 
@@ -89,6 +91,21 @@ router.patch(
 
     if (booking.guestId.toString() !== req.user!.userId) {
       throw new AppError(403, 'You can only update your own reservations.');
+    }
+    const { requestedCheckoutTime } = req.body;
+    if (requestedCheckoutTime) {
+      const resort = await Resort.findById(booking.resortId).select('checkOutTime');
+      if (!resort || requestedCheckoutTime <= resort.checkOutTime) {
+        throw new AppError(400, 'Choose a time after standard checkout.');
+      }
+      const updated = await Booking.findOneAndUpdate({
+        _id: booking._id, guestId: req.user!.userId, status: 'checked_in', checkedOutAt: null,
+        checkOut: { $gte: new Date().setUTCHours(0, 0, 0, 0) },
+        lateCheckoutStatus: { $exists: false },
+      }, { $set: { requestedCheckoutTime, lateCheckoutStatus: 'pending' } }, { new: true });
+      if (!updated) throw new AppError(409, 'Late checkout requires an active stay without an existing request.');
+      res.json({ booking: updated });
+      return;
     }
     if (!['confirmed', 'checked_in'].includes(booking.status)) {
       throw new AppError(400, 'Cannot modify a cancelled or completed reservation.');

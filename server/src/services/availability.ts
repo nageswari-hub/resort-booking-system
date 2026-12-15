@@ -63,12 +63,23 @@ export async function findAvailableRoomsForType(params: {
     roomTypeId,
     status: { $in: ['confirmed', 'checked_in'] },
     checkIn: { $lt: checkOut },
-    checkOut: { $gt: checkIn },
-  }).select('roomId');
+    checkOut: { $gte: new Date(checkIn).setUTCHours(0, 0, 0, 0) },
+  }).select('roomId checkOut lateCheckoutStatus');
   if (session) overlappingQuery.session(session);
   const overlapping = await overlappingQuery.lean();
 
-  const blockedIds = new Set(overlapping.map((b) => b.roomId.toString()));
+  // A late departure may still leave time for the next standard arrival.
+  const arrival = new Date(checkIn);
+  if (overlapping.some(b => b.lateCheckoutStatus === 'approved')) {
+    const resort = await Resort.findById(resortId).select('checkInTime').session(session ?? null);
+    if (resort) {
+      const [hour, minute] = resort.checkInTime.split(':').map(Number);
+      arrival.setUTCHours(hour, minute, 0, 0);
+    }
+  }
+  const blockedIds = new Set(overlapping
+    .filter(b => b.checkOut > (b.lateCheckoutStatus === 'approved' ? arrival : checkIn))
+    .map(b => b.roomId.toString()));
   return rooms.filter((r) => !blockedIds.has(r._id.toString()));
 }
 

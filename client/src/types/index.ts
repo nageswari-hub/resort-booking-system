@@ -106,11 +106,12 @@ export interface Booking {
   status: 'confirmed' | 'checked_in' | 'checked_out' | 'cancelled';
   paymentStatus: 'paid' | 'pending' | 'refunded';
   specialRequests?: string;
+  requestedCheckoutTime?: string;
+  lateCheckoutStatus?: 'pending' | 'approved' | 'rejected';
   createdAt: string;
 }
 
 export interface RoomUnit {
-  isActive?: boolean;
   _id: string;
   resortId: string | { _id: string; name: string };
   roomTypeId: { _id: string; name: string; category: string; basePrice?: number; maxGuests?: number };
