@@ -1,4 +1,4 @@
-Resolved `AdminDashboard.tsx` (`feat/admin-resort-search-count` + `main` combined, with `getResortSearchResultLabel` placed cleanly under the search/filter bar and stray header lines removed):
+Resolved `AdminDashboard.tsx` (`feat/admin-clear-resort-search` + `main` combined: clear-search `X` button, shortcut ref, Escape clear, status filter, name sort, and result count all preserved, and stray header lines removed):
 
 ```tsx
 import { useEffect, useRef, useState } from 'react';
@@ -15,6 +15,7 @@ import {
   ScrollText,
   ShieldCheck,
   Users,
+  X,
 } from 'lucide-react';
 import { DashboardShell } from '../components/DashboardShell';
 import { AdminLayout } from '../components/AdminLayout';
@@ -450,22 +451,35 @@ export function AdminDashboard() {
                   </div>
                   <div>
                     <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_auto_auto_auto]">
-                      <input
-                        ref={resortSearchInputRef}
-                        type="search"
-                        value={resortSearch}
-                        maxLength={100}
-                        onChange={(event) => setResortSearch(event.target.value)}
-                        onKeyDown={(event) => {
-                          if (shouldClearResortSearchOnEscape(event.key, resortSearch)) {
-                            event.preventDefault();
-                            setResortSearch('');
-                          }
-                        }}
-                        placeholder="Search resorts by name"
-                        aria-label="Search resorts by name"
-                        className="w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2.5 text-sm"
-                      />
+                      <div className="relative">
+                        <input
+                          ref={resortSearchInputRef}
+                          type="search"
+                          value={resortSearch}
+                          maxLength={100}
+                          onChange={(event) => setResortSearch(event.target.value)}
+                          onKeyDown={(event) => {
+                            if (shouldClearResortSearchOnEscape(event.key, resortSearch)) {
+                              event.preventDefault();
+                              setResortSearch('');
+                            }
+                          }}
+                          placeholder="Search resorts by name"
+                          aria-label="Search resorts by name"
+                          className={`w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2.5 text-sm ${resortSearch.trim() ? 'pr-10' : ''}`}
+                        />
+                        {resortSearch.trim() && (
+                          <button
+                            type="button"
+                            onClick={() => setResortSearch('')}
+                            aria-label="Clear resort search"
+                            title="Clear search"
+                            className="absolute right-2 top-1/2 -translate-y-1/2 rounded-full p-1 text-stone-500 hover:bg-stone-100 hover:text-stone-800"
+                          >
+                            <X aria-hidden="true" className="h-4 w-4" />
+                          </button>
+                        )}
+                      </div>
                       <select
                         value={resortStatusFilter}
                         onChange={(event) => setResortStatusFilter(event.target.value as AdminResortStatusFilter)}

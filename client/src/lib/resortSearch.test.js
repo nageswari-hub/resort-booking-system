@@ -27,6 +27,10 @@ describe('filterResortsByName', () => {
   it('returns an empty list when no resort name matches', () => {
     assert.deepEqual(filterResortsByName(resorts, 'Mountain View'), []);
   });
+
+  it('restores the full resort list when the search is cleared', () => {
+    assert.deepEqual(filterResortsByName(resorts, ''), resorts);
+  });
 });
 
 describe('getResortSearchResultLabel', () => {
