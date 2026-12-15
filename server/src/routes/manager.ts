@@ -259,6 +259,141 @@ router.get(
   })
 );
 
+router.get(
+  '/revenue-trends',
+  asyncHandler(async (req, res) => {
+    const requestedResortId = req.query.resortId as string | undefined;
+    if (
+      req.user?.role !== 'admin' &&
+      requestedResortId &&
+      req.user?.assignedResortId &&
+      requestedResortId !== req.user.assignedResortId
+    ) {
+      throw new AppError(403, 'You can only view revenue trends for your assigned resort');
+    }
+    const resortId = getScopedResortId(req, requestedResortId);
+
+    const todayStr = new Date().toISOString().slice(0, 10);
+    const defaultStart = new Date();
+    defaultStart.setUTCDate(defaultStart.getUTCDate() - 29);
+    const startStr = (req.query.startDate as string | undefined) || defaultStart.toISOString().slice(0, 10);
+    const endStr = (req.query.endDate as string | undefined) || todayStr;
+
+    const windowStart = new Date(`${startStr}T00:00:00.000Z`);
+    const windowEndInclusive = new Date(`${endStr}T00:00:00.000Z`);
+    if (Number.isNaN(windowStart.getTime()) || Number.isNaN(windowEndInclusive.getTime())) {
+      throw new AppError(400, 'Invalid date format. Use YYYY-MM-DD.');
+    }
+    if (windowStart > windowEndInclusive) {
+      throw new AppError(400, 'startDate must be before or equal to endDate.');
+    }
+
+    const diffDays = Math.round((windowEndInclusive.getTime() - windowStart.getTime()) / 86400000) + 1;
+    if (diffDays > 366) {
+      throw new AppError(400, 'Date range cannot exceed 366 days.');
+    }
+
+    const windowEndExclusive = new Date(windowEndInclusive);
+    windowEndExclusive.setUTCDate(windowEndExclusive.getUTCDate() + 1);
+
+    const prevStart = new Date(windowStart);
+    prevStart.setUTCDate(prevStart.getUTCDate() - diffDays);
+
+    const matchBase: Record<string, unknown> = {
+      status: { $ne: 'cancelled' },
+    };
+    if (resortId && mongoose.Types.ObjectId.isValid(resortId)) {
+      matchBase.resortId = new mongoose.Types.ObjectId(resortId);
+    }
+
+    const [dailyAgg, weeklyAgg, prevAgg] = await Promise.all([
+      Booking.aggregate([
+        {
+          $match: {
+            ...matchBase,
+            checkIn: { $gte: windowStart, $lt: windowEndExclusive },
+          },
+        },
+        {
+          $group: {
+            _id: { $dateToString: { format: '%Y-%m-%d', date: '$checkIn', timezone: 'UTC' } },
+            revenue: { $sum: '$pricingBreakdown.totalAmount' },
+            bookings: { $sum: 1 },
+          },
+        },
+        { $sort: { _id: 1 } },
+      ]),
+      Booking.aggregate([
+        {
+          $match: {
+            ...matchBase,
+            checkIn: { $gte: windowStart, $lt: windowEndExclusive },
+          },
+        },
+        {
+          $group: {
+            _id: { $dateToString: { format: '%G-W%V', date: '$checkIn', timezone: 'UTC' } },
+            revenue: { $sum: '$pricingBreakdown.totalAmount' },
+            bookings: { $sum: 1 },
+          },
+        },
+        { $sort: { _id: 1 } },
+      ]),
+      Booking.aggregate([
+        {
+          $match: {
+            ...matchBase,
+            checkIn: { $gte: prevStart, $lt: windowStart },
+          },
+        },
+        {
+          $group: {
+            _id: null,
+            totalRevenue: { $sum: '$pricingBreakdown.totalAmount' },
+            bookings: { $sum: 1 },
+          },
+        },
+      ]),
+    ]);
+
+    const daily = dailyAgg.map((d) => ({
+      date: d._id as string,
+      revenue: Math.round((d.revenue as number) * 100) / 100,
+      bookings: d.bookings as number,
+    }));
+
+    const weekly = weeklyAgg.map((w) => ({
+      week: w._id as string,
+      revenue: Math.round((w.revenue as number) * 100) / 100,
+      bookings: w.bookings as number,
+    }));
+
+    const totalRevenue = Math.round(daily.reduce((sum, d) => sum + d.revenue, 0) * 100) / 100;
+    const totalBookings = daily.reduce((sum, d) => sum + d.bookings, 0);
+
+    const prevRow = prevAgg[0];
+    const previousPeriodTotalRevenue = prevRow
+      ? Math.round((prevRow.totalRevenue as number) * 100) / 100
+      : null;
+    const changePercentage =
+      previousPeriodTotalRevenue !== null && previousPeriodTotalRevenue > 0
+        ? Math.round(((totalRevenue - previousPeriodTotalRevenue) / previousPeriodTotalRevenue) * 1000) / 10
+        : null;
+
+    res.json({
+      startDate: startStr,
+      endDate: endStr,
+      revenueRule: 'Sum of pricingBreakdown.totalAmount for non-cancelled bookings by checkIn date (UTC).',
+      totalRevenue,
+      totalBookings,
+      previousPeriodTotalRevenue,
+      changePercentage,
+      daily,
+      weekly,
+    });
+  })
+);
+
 router.post(
   '/room-types',
   validateBody(createRoomTypeSchema),
