@@ -74,6 +74,12 @@ export function ManagerDashboard() {
   const [newRoomNum, setNewRoomNum] = useState('');
   const [newRoomTypeId, setNewRoomTypeId] = useState('');
   const [newRoomFloor, setNewRoomFloor] = useState('2');
+  const [newRoomStatus, setNewRoomStatus] = useState<'available' | 'occupied' | 'dirty' | 'cleaning' | 'maintenance'>('available');
+  const [newRoomActive, setNewRoomActive] = useState(true);
+  const [newRoomNotes, setNewRoomNotes] = useState('');
+  const [roomSubmitting, setRoomSubmitting] = useState(false);
+  const [roomError, setRoomError] = useState('');
+  const [roomSuccess, setRoomSuccess] = useState('');
 
   // Create room category form
   const [catName, setCatName] = useState('');
@@ -637,11 +643,81 @@ export function ManagerDashboard() {
                 ))}
               </div>
 
-              <form onSubmit={handleAddRoomUnit} className="mt-6 border-t border-stone-200 pt-4">
-                <p className="text-xs font-semibold uppercase tracking-wider text-stone-500">
-                  Add Physical Room Unit
-                </p>
-                <div className="mt-2.5 grid grid-cols-3 gap-2">
+              <form onSubmit={async (e) => {
+                e.preventDefault();
+                setRoomError('');
+                setRoomSuccess('');
+                const targetResort = selectedResortId || data?.resorts[0]?._id;
+                if (!targetResort) {
+                  setRoomError('Please select a resort first.');
+                  return;
+                }
+                const trimmedNum = newRoomNum.trim();
+                const parsedFloor = Number(newRoomFloor);
+                if (!trimmedNum) {
+                  setRoomError('Room number is required.');
+                  return;
+                }
+                if (!newRoomTypeId) {
+                  setRoomError('Please select a room category.');
+                  return;
+                }
+                if (!Number.isInteger(parsedFloor) || parsedFloor < 1 || parsedFloor > 50) {
+                  setRoomError('Floor must be a whole number between 1 and 50.');
+                  return;
+                }
+                setRoomSubmitting(true);
+                try {
+                  await apiRequest('/manager/rooms', {
+                    method: 'POST',
+                    body: JSON.stringify({
+                      resortId: targetResort,
+                      roomTypeId: newRoomTypeId,
+                      roomNumber: trimmedNum,
+                      floor: parsedFloor,
+                      housekeepingStatus: newRoomStatus,
+                      isActive: newRoomActive,
+                      notes: newRoomNotes.trim() || undefined,
+                    }),
+                  });
+                  setNewRoomNum('');
+                  setNewRoomFloor('2');
+                  setNewRoomStatus('available');
+                  setNewRoomActive(true);
+                  setNewRoomNotes('');
+                  setRoomSuccess(`Room "${trimmedNum}" added to inventory.`);
+                  await loadAnalytics(selectedResortId);
+                } catch (err) {
+                  setRoomError(err instanceof Error ? err.message : 'Failed to add room.');
+                } finally {
+                  setRoomSubmitting(false);
+                }
+              }} className="mt-6 border-t border-stone-200 pt-4 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <p className="text-xs font-semibold uppercase tracking-wider text-stone-500">
+                    Add Physical Room Unit
+                  </p>
+                  <label className="inline-flex items-center gap-1.5 text-xs font-medium text-stone-600 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={newRoomActive}
+                      onChange={(e) => setNewRoomActive(e.target.checked)}
+                      className="rounded border-stone-300 text-[#0F2926] focus:ring-[#0F2926]"
+                    />
+                    Active
+                  </label>
+                </div>
+                {roomError && (
+                  <div className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+                    {roomError}
+                  </div>
+                )}
+                {roomSuccess && (
+                  <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-700">
+                    {roomSuccess}
+                  </div>
+                )}
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                   <select
                     value={newRoomTypeId}
                     onChange={(e) => setNewRoomTypeId(e.target.value)}
@@ -661,21 +737,64 @@ export function ManagerDashboard() {
                     placeholder="Unit # (e.g. 108)"
                     className="rounded-xl border border-stone-300 px-3 py-2 text-xs"
                   />
-                  <div className="flex gap-1.5">
-                    <input
-                      type="number"
-                      min={1}
-                      value={newRoomFloor}
-                      onChange={(e) => setNewRoomFloor(e.target.value)}
-                      className="w-16 rounded-xl border border-stone-300 px-2 py-2 text-xs"
-                    />
-                    <button
-                      type="submit"
-                      className="flex-1 rounded-xl bg-[#0F2926] px-3 py-2 text-xs font-semibold text-white hover:bg-[#173D38] cursor-pointer"
-                    >
-                      Add
-                    </button>
-                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <input
+                    type="number"
+                    min={1}
+                    max={50}
+                    required
+                    value={newRoomFloor}
+                    onChange={(e) => setNewRoomFloor(e.target.value)}
+                    placeholder="Floor"
+                    className="rounded-xl border border-stone-300 px-3 py-2 text-xs"
+                  />
+                  <select
+                    value={newRoomStatus}
+                    onChange={(e) =>
+                      setNewRoomStatus(
+                        e.target.value as 'available' | 'occupied' | 'dirty' | 'cleaning' | 'maintenance'
+                      )
+                    }
+                    className="rounded-xl border border-stone-300 px-2.5 py-2 text-xs"
+                  >
+                    <option value="available">Available</option>
+                    <option value="occupied">Occupied</option>
+                    <option value="dirty">Dirty</option>
+                    <option value="cleaning">Cleaning</option>
+                    <option value="maintenance">Maintenance</option>
+                  </select>
+                </div>
+                <input
+                  type="text"
+                  value={newRoomNotes}
+                  onChange={(e) => setNewRoomNotes(e.target.value)}
+                  placeholder="Room notes / description (optional)"
+                  className="w-full rounded-xl border border-stone-300 px-3 py-2 text-xs"
+                />
+                <div className="flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNewRoomNum('');
+                      setNewRoomFloor('2');
+                      setNewRoomStatus('available');
+                      setNewRoomActive(true);
+                      setNewRoomNotes('');
+                      setRoomError('');
+                      setRoomSuccess('');
+                    }}
+                    className="rounded-full border border-stone-300 px-3 py-1.5 text-xs font-semibold text-stone-600 hover:bg-stone-100 cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={roomSubmitting}
+                    className="rounded-full bg-[#0F2926] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#173D38] disabled:opacity-50 cursor-pointer"
+                  >
+                    {roomSubmitting ? 'Saving...' : 'Save Room'}
+                  </button>
                 </div>
               </form>
 
