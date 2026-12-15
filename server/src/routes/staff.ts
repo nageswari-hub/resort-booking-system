@@ -185,8 +185,19 @@ router.get(
 router.post(
   '/bookings/:id/check-in',
   asyncHandler(async (req, res) => {
-    const booking = await Booking.findById(req.params.id);
+    const booking = await Booking.findById(req.params.id)
+      .populate('guestId', 'fullName email phone')
+      .populate('roomTypeId', 'name category')
+      .populate('roomId', 'roomNumber floor housekeepingStatus')
+      .populate('resortId', 'name');
     if (!booking) throw new AppError(404, 'Booking not found.');
+
+    // Enforce resort scope for non-admin users
+    const userResortId = req.user?.assignedResortId;
+    const bookingResortId = booking.resortId?._id?.toString() || booking.resortId?.toString();
+    if (req.user?.role !== 'admin' && userResortId && bookingResortId !== userResortId) {
+      throw new AppError(403, 'Cannot check in bookings outside your assigned resort.');
+    }
 
     if (booking.status !== 'confirmed') {
       throw new AppError(400, `Cannot check in a booking in "${booking.status}" status.`);
@@ -206,15 +217,34 @@ router.post(
       details: `Checked in ${booking.bookingCode}`,
     });
 
-    res.json({ booking });
+    // Return populated booking for confirmation dialog details
+    const populatedBooking = await Booking.findById(booking._id)
+      .populate('guestId', 'fullName email phone')
+      .populate('roomTypeId', 'name category')
+      .populate('roomId', 'roomNumber floor housekeepingStatus')
+      .populate('resortId', 'name')
+      .lean();
+
+    res.json({ booking: populatedBooking });
   })
 );
 
 router.post(
   '/bookings/:id/check-out',
   asyncHandler(async (req, res) => {
-    const booking = await Booking.findById(req.params.id);
+    const booking = await Booking.findById(req.params.id)
+      .populate('guestId', 'fullName email phone')
+      .populate('roomTypeId', 'name category')
+      .populate('roomId', 'roomNumber floor housekeepingStatus')
+      .populate('resortId', 'name');
     if (!booking) throw new AppError(404, 'Booking not found.');
+
+    // Enforce resort scope for non-admin users
+    const userResortId = req.user?.assignedResortId;
+    const bookingResortId = booking.resortId?._id?.toString() || booking.resortId?.toString();
+    if (req.user?.role !== 'admin' && userResortId && bookingResortId !== userResortId) {
+      throw new AppError(403, 'Cannot check out bookings outside your assigned resort.');
+    }
 
     if (booking.status !== 'checked_in') {
       throw new AppError(400, `Cannot check out a booking in "${booking.status}" status.`);
@@ -234,7 +264,15 @@ router.post(
       details: `Checked out ${booking.bookingCode}; room marked dirty`,
     });
 
-    res.json({ booking });
+    // Return populated booking for confirmation dialog details
+    const populatedBooking = await Booking.findById(booking._id)
+      .populate('guestId', 'fullName email phone')
+      .populate('roomTypeId', 'name category')
+      .populate('roomId', 'roomNumber floor housekeepingStatus')
+      .populate('resortId', 'name')
+      .lean();
+
+    res.json({ booking: populatedBooking });
   })
 );
 

@@ -20,6 +20,8 @@ import {
   Save,
   Layers,
   Building2,
+  AlertCircle,
+  Loader2,
 } from 'lucide-react';
 import { DashboardShell } from '../components/DashboardShell';
 import { KpiCard } from '../components/KpiCard';
@@ -197,6 +199,11 @@ export function StaffDashboard() {
     roomFloor: '',
   });
 
+  // Confirmation dialog state
+  const [pendingCheckIn, setPendingCheckIn] = useState<Booking | null>(null);
+  const [pendingCheckOut, setPendingCheckOut] = useState<Booking | null>(null);
+  const [actionLoading, setActionLoading] = useState<string | null>(null);
+
   const buildQueryString = (resortId = selectedResortId) => {
     const params = new URLSearchParams();
     if (resortId) params.set('resortId', resortId);
@@ -262,14 +269,47 @@ export function StaffDashboard() {
     loadOverview();
   }, []);
 
-  const handleCheckIn = async (bookingId: string) => {
-    await apiRequest(`/staff/bookings/${bookingId}/check-in`, { method: 'POST' });
-    await loadOverview();
+  const handleCheckIn = (booking: Booking) => {
+    setPendingCheckIn(booking);
   };
 
-  const handleCheckOut = async (bookingId: string) => {
-    await apiRequest(`/staff/bookings/${bookingId}/check-out`, { method: 'POST' });
-    await loadOverview();
+  const handleCheckOut = (booking: Booking) => {
+    setPendingCheckOut(booking);
+  };
+
+  const confirmCheckIn = async () => {
+    if (!pendingCheckIn) return;
+    setActionLoading(`check-in-${pendingCheckIn._id}`);
+    try {
+      await apiRequest(`/staff/bookings/${pendingCheckIn._id}/check-in`, { method: 'POST' });
+      setPendingCheckIn(null);
+      await loadOverview();
+    } catch (error) {
+      setPendingCheckIn(null);
+      throw error;
+    } finally {
+      setActionLoading(null);
+    }
+  };
+
+  const confirmCheckOut = async () => {
+    if (!pendingCheckOut) return;
+    setActionLoading(`check-out-${pendingCheckOut._id}`);
+    try {
+      await apiRequest(`/staff/bookings/${pendingCheckOut._id}/check-out`, { method: 'POST' });
+      setPendingCheckOut(null);
+      await loadOverview();
+    } catch (error) {
+      setPendingCheckOut(null);
+      throw error;
+    } finally {
+      setActionLoading(null);
+    }
+  };
+
+  const cancelAction = () => {
+    setPendingCheckIn(null);
+    setPendingCheckOut(null);
   };
 
   const handleRoomStatus = async (
@@ -683,7 +723,7 @@ export function StaffDashboard() {
                       <td className="px-5 py-4 text-right">
                         {b.status === 'confirmed' && (
                           <button
-                            onClick={() => handleCheckIn(b._id)}
+                            onClick={() => handleCheckIn(b)}
                             className="inline-flex items-center gap-1.5 rounded-full bg-emerald-700 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800 cursor-pointer"
                           >
                             <LogIn className="h-3.5 w-3.5" />
@@ -692,7 +732,7 @@ export function StaffDashboard() {
                         )}
                         {b.status === 'checked_in' && (
                           <button
-                            onClick={() => handleCheckOut(b._id)}
+                            onClick={() => handleCheckOut(b)}
                             className="inline-flex items-center gap-1.5 rounded-full bg-[#0F2926] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#173D38] cursor-pointer"
                           >
                             <LogOut className="h-3.5 w-3.5" />
@@ -804,6 +844,142 @@ export function StaffDashboard() {
               </div>
             </div>
           ))}
+        </div>
+      )}
+
+      {/* Check-in Confirmation Dialog */}
+      {pendingCheckIn && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40">
+          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl">
+            <div className="flex items-center justify-between">
+              <h3 className="text-lg font-semibold text-[#0F2926]">Confirm Check-In</h3>
+              <button onClick={cancelAction} className="text-stone-400 hover:text-stone-600">
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <div className="mt-4 space-y-3 text-sm">
+              <div className="flex justify-between">
+                <span className="text-stone-500">Booking Code</span>
+                <span className="font-mono font-bold text-[#9E7840]">{pendingCheckIn.bookingCode}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-stone-500">Guest</span>
+                <span className="font-semibold text-[#0F2926] text-right max-w-[60%] text-ellipsis overflow-hidden">
+                  {pendingCheckIn.guestId && typeof pendingCheckIn.guestId === 'object' ? pendingCheckIn.guestId.fullName : 'Guest'}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-stone-500">Room</span>
+                <span className="font-medium text-stone-800 text-right">
+                  {pendingCheckIn.roomId && typeof pendingCheckIn.roomId === 'object' ? `Unit ${pendingCheckIn.roomId.roomNumber}` : 'N/A'}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-stone-500">Room Type</span>
+                <span className="text-stone-600 text-right">
+                  {pendingCheckIn.roomTypeId && typeof pendingCheckIn.roomTypeId === 'object' ? pendingCheckIn.roomTypeId.name : 'N/A'}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-stone-500">Stay</span>
+                <span className="text-stone-600 text-right">
+                  {formatDateShort(pendingCheckIn.checkIn)} → {formatDateShort(pendingCheckIn.checkOut)} ({pendingCheckIn.nights}n)
+                </span>
+              </div>
+            </div>
+            <div className="mt-5 flex gap-3">
+              <button
+                onClick={cancelAction}
+                className="flex-1 rounded-full border border-stone-300 bg-white px-4 py-2 text-sm font-semibold text-stone-700 hover:bg-stone-100"
+              >
+                Cancel
+              </button>
+              <button
+                onClick={confirmCheckIn}
+                disabled={actionLoading === `check-in-${pendingCheckIn._id}`}
+                className="flex-1 rounded-full bg-emerald-700 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-800 disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                {actionLoading === `check-in-${pendingCheckIn._id}` ? (
+                  <span className="flex items-center justify-center gap-2">
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    Checking in...
+                  </span>
+                ) : (
+                  'Confirm Check-In'
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Check-out Confirmation Dialog */}
+      {pendingCheckOut && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40">
+          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl">
+            <div className="flex items-center justify-between">
+              <h3 className="text-lg font-semibold text-[#0F2926]">Confirm Check-Out</h3>
+              <button onClick={cancelAction} className="text-stone-400 hover:text-stone-600">
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <div className="mt-4 space-y-3 text-sm">
+              <div className="flex justify-between">
+                <span className="text-stone-500">Booking Code</span>
+                <span className="font-mono font-bold text-[#9E7840]">{pendingCheckOut.bookingCode}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-stone-500">Guest</span>
+                <span className="font-semibold text-[#0F2926] text-right max-w-[60%] text-ellipsis overflow-hidden">
+                  {pendingCheckOut.guestId && typeof pendingCheckOut.guestId === 'object' ? pendingCheckOut.guestId.fullName : 'Guest'}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-stone-500">Room</span>
+                <span className="font-medium text-stone-800 text-right">
+                  {pendingCheckOut.roomId && typeof pendingCheckOut.roomId === 'object' ? `Unit ${pendingCheckOut.roomId.roomNumber}` : 'N/A'}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-stone-500">Room Type</span>
+                <span className="text-stone-600 text-right">
+                  {pendingCheckOut.roomTypeId && typeof pendingCheckOut.roomTypeId === 'object' ? pendingCheckOut.roomTypeId.name : 'N/A'}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-stone-500">Stay</span>
+                <span className="text-stone-600 text-right">
+                  {formatDateShort(pendingCheckOut.checkIn)} → {formatDateShort(pendingCheckOut.checkOut)} ({pendingCheckOut.nights}n)
+                </span>
+              </div>
+              <div className="pt-2 border-t border-stone-100 flex items-center gap-2 text-amber-700">
+                <AlertCircle className="h-4 w-4 flex-shrink-0" />
+                <span className="text-xs">Room will be marked as <strong>dirty</strong> for housekeeping.</span>
+              </div>
+            </div>
+            <div className="mt-5 flex gap-3">
+              <button
+                onClick={cancelAction}
+                className="flex-1 rounded-full border border-stone-300 bg-white px-4 py-2 text-sm font-semibold text-stone-700 hover:bg-stone-100"
+              >
+                Cancel
+              </button>
+              <button
+                onClick={confirmCheckOut}
+                disabled={actionLoading === `check-out-${pendingCheckOut._id}`}
+                className="flex-1 rounded-full bg-[#0F2926] px-4 py-2 text-sm font-semibold text-white hover:bg-[#173D38] disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                {actionLoading === `check-out-${pendingCheckOut._id}` ? (
+                  <span className="flex items-center justify-center gap-2">
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    Checking out...
+                  </span>
+                ) : (
+                  'Confirm Check-Out'
+                )}
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </DashboardShell>
