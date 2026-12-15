@@ -9,13 +9,13 @@ import {
   Copy,
   Database,
   Download,
-  Plus,
   ScrollText,
   ShieldCheck,
   Users,
 } from 'lucide-react';
 import { DashboardShell } from '../components/DashboardShell';
 import { AdminLayout } from '../components/AdminLayout';
+import { AdminResortOnboarding } from '../components/AdminResortOnboarding';
 import { KpiCard } from '../components/KpiCard';
 import { StatusBadge } from '../components/StatusBadge';
 import { apiRequest } from '../lib/api';
@@ -28,6 +28,7 @@ import { getAdminOverviewStats, getAdminSection } from '../lib/adminOverview.js'
 import { formatAccountCreatedAt } from '../lib/accountCreatedAt.js';
 import { adminUserRoles, buildAdminUserQuery, sortAdminUsers } from '../lib/adminUserFilters.js';
 import { getAdminUserStatus } from '../lib/adminUserStatus.js';
+import { getAdminUserResultCountLabel } from '../lib/adminUserResultCount.js';
 import { buildAdminUsersCsv } from '../lib/adminUsersCsv.js';
 import { formatCurrencyExact, formatDateShort } from '../lib/format';
 import { AuditLogItem, Resort, UserRole } from '../types';
@@ -113,12 +114,6 @@ export function AdminDashboard() {
     message: string;
   } | null>(null);
 
-  const [name, setName] = useState('');
-  const [location, setLocation] = useState('');
-  const [country, setCountry] = useState('');
-  const [tagline, setTagline] = useState('');
-  const [description, setDescription] = useState('');
-
   const loadOverview = async () => {
     setLoading(true);
     try {
@@ -164,20 +159,6 @@ export function AdminDashboard() {
       });
     return () => { cancelled = true; };
   }, [section, userPage, userSearch, userRoleFilter, userStatusFilter, userPageRetry]);
-
-  const handleCreateResort = async (e: React.FormEvent) => {
-    e.preventDefault();
-    await apiRequest('/admin/resorts', {
-      method: 'POST',
-      body: JSON.stringify({ name, location, country, tagline, description }),
-    });
-    setName('');
-    setLocation('');
-    setCountry('');
-    setTagline('');
-    setDescription('');
-    await loadOverview();
-  };
 
   const handleResortStatus = async () => {
     if (!pendingResortStatus || updatingResortStatus) return;
@@ -515,61 +496,10 @@ export function AdminDashboard() {
                   )}
                 </div>
 
-                <div className="rounded-3xl border border-stone-200 bg-white p-6 shadow-xs lg:col-span-5">
-                  <h2 className="font-serif-display text-xl font-bold text-[#0F2926]">
-                    Onboard New Resort Property
-                  </h2>
-                  <form onSubmit={handleCreateResort} className="mt-4 space-y-3">
-                    <input
-                      type="text"
-                      required
-                      value={name}
-                      onChange={(e) => setName(e.target.value)}
-                      placeholder="Resort Name"
-                      className="w-full rounded-xl border border-stone-300 px-3.5 py-2 text-sm"
-                    />
-                    <div className="grid grid-cols-2 gap-3">
-                      <input
-                        type="text"
-                        required
-                        value={location}
-                        onChange={(e) => setLocation(e.target.value)}
-                        placeholder="City / Region"
-                        className="rounded-xl border border-stone-300 px-3.5 py-2 text-sm"
-                      />
-                      <input
-                        type="text"
-                        required
-                        value={country}
-                        onChange={(e) => setCountry(e.target.value)}
-                        placeholder="Country"
-                        className="rounded-xl border border-stone-300 px-3.5 py-2 text-sm"
-                      />
-                    </div>
-                    <input
-                      type="text"
-                      value={tagline}
-                      onChange={(e) => setTagline(e.target.value)}
-                      placeholder="Editorial tagline"
-                      className="w-full rounded-xl border border-stone-300 px-3.5 py-2 text-sm"
-                    />
-                    <textarea
-                      required
-                      rows={3}
-                      value={description}
-                      onChange={(e) => setDescription(e.target.value)}
-                      placeholder="Property description..."
-                      className="w-full rounded-xl border border-stone-300 px-3.5 py-2 text-sm"
-                    />
-                    <button
-                      type="submit"
-                      className="inline-flex w-full items-center justify-center gap-1.5 rounded-full bg-[#0F2926] py-2.5 text-sm font-semibold text-white hover:bg-[#173D38] cursor-pointer"
-                    >
-                      <Plus className="h-4 w-4" />
-                      Launch Resort
-                    </button>
-                  </form>
-                </div>
+                <AdminResortOnboarding
+                  managers={data.users}
+                  onPublished={async () => { await loadOverview(); }}
+                />
               </div>
             )}
 
@@ -647,6 +577,12 @@ export function AdminDashboard() {
                   </button>
                 </div>
 
+                {userPageData && !userPageLoading && !userPageError && (
+                  <p role="status" className="text-sm text-stone-600">
+                    {getAdminUserResultCountLabel(userPageData.pagination.totalUsers)}
+                  </p>
+                )}
+
                 <div className="overflow-x-auto rounded-3xl border border-stone-200 bg-white shadow-xs">
                   {userPageLoading ? (
                     <p role="status" className="px-5 py-12 text-center text-sm text-stone-500">Loading users…</p>
@@ -663,7 +599,7 @@ export function AdminDashboard() {
                     </div>
                   ) : users.length === 0 ? (
                     <p role="status" className="px-5 py-12 text-center text-sm text-stone-500">
-                      {userPageData?.pagination.totalUsers === 0
+                      {userPageData?.pagination.totalUsers === 0 && !userSearch.trim() && userRoleFilter === 'all' && userStatusFilter === 'all'
                         ? 'No user accounts are available.'
                         : 'No users match these filters. Try adjusting or clearing them.'}
                     </p>
