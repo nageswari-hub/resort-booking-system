@@ -1472,4 +1472,123 @@ router.post(
   })
 );
 
+const bulkEditSchema = z.object({
+  resortId: z.string().min(1).optional(),
+  roomIds: z.array(z.string().min(1)).min(1).max(200),
+  updates: z.object({
+    floor: z.number().int().min(1).max(50).optional(),
+    roomTypeId: z.string().min(1).optional(),
+    housekeepingStatus: z
+      .enum(['available', 'occupied', 'dirty', 'cleaning', 'maintenance'])
+      .optional(),
+    isActive: z.boolean().optional(),
+    notes: z.string().trim().max(300).optional(),
+  }),
+  confirm: z.boolean().default(false),
+});
+
+router.patch(
+  '/rooms/bulk-edit',
+  validateBody(bulkEditSchema),
+  asyncHandler(async (req, res) => {
+    const isAdmin = req.user?.role === 'admin';
+    const assignedResortId = req.user?.assignedResortId;
+    if (!isAdmin && !assignedResortId) {
+      throw new AppError(403, 'No resort assigned to this manager account');
+    }
+    const targetResortId = isAdmin ? req.body.resortId : assignedResortId;
+    if (!targetResortId) {
+      throw new AppError(400, 'resortId is required');
+    }
+
+    const { roomIds, updates, confirm } = req.body;
+    if (Object.keys(updates).length === 0) {
+      throw new AppError(400, 'At least one update field is required.');
+    }
+
+    if (updates.roomTypeId) {
+      const rt = await RoomType.findOne({ _id: updates.roomTypeId, resortId: targetResortId })
+        .select('_id active')
+        .lean();
+      if (!rt) throw new AppError(400, 'Selected room category does not belong to this resort.');
+      if (rt.active === false) {
+        throw new AppError(400, 'Cannot assign rooms to an inactive room category.');
+      }
+    }
+
+    const rooms = await Room.find({ _id: { $in: roomIds }, resortId: targetResortId }).lean();
+    if (rooms.length !== roomIds.length) {
+      throw new AppError(403, 'One or more selected rooms do not belong to your resort.');
+    }
+
+    const activeBookings = await Booking.find({
+      assignedRoomId: { $in: roomIds },
+      $or: [{ status: 'checked_in' }, { status: 'confirmed', checkOut: { $gte: new Date() } }],
+    })
+      .select('assignedRoomId bookingCode status')
+      .lean();
+
+    const bookingsByRoom = new Map<string, string[]>();
+    for (const b of activeBookings) {
+      const rid = String(b.assignedRoomId);
+      const list = bookingsByRoom.get(rid) ?? [];
+      list.push(b.bookingCode);
+      bookingsByRoom.set(rid, list);
+    }
+
+    const unsafeChange =
+      updates.roomTypeId !== undefined ||
+      updates.isActive === false ||
+      updates.housekeepingStatus === 'maintenance';
+
+    const items = rooms.map((room) => {
+      const rid = room._id.toString();
+      const affected = bookingsByRoom.get(rid) ?? [];
+      const blocked = unsafeChange && affected.length > 0;
+      return {
+        roomId: rid,
+        roomNumber: room.roomNumber,
+        canUpdate: !blocked,
+        affectedBookings: affected,
+        reason: blocked
+          ? `Conflicts with active/upcoming booking(s): ${affected.join(', ')}`
+          : undefined,
+      };
+    });
+
+    if (!confirm) {
+      return res.json({
+        preview: true,
+        totalSelected: items.length,
+        eligibleCount: items.filter((i) => i.canUpdate).length,
+        conflictCount: items.filter((i) => !i.canUpdate).length,
+        items,
+      });
+    }
+
+    const eligibleIds = items.filter((i) => i.canUpdate).map((i) => i.roomId);
+    if (eligibleIds.length > 0) {
+      await Room.updateMany({ _id: { $in: eligibleIds }, resortId: targetResortId }, { $set: updates });
+      await Promise.all(
+        eligibleIds.map((rid) =>
+          recordAudit({
+            req,
+            action: 'ROOM_BULK_UPDATED',
+            entityType: 'Room',
+            entityId: rid,
+            details: `Bulk updated fields: ${Object.keys(updates).join(', ')}`,
+          })
+        )
+      );
+    }
+
+    res.json({
+      preview: false,
+      updatedCount: eligibleIds.length,
+      failedCount: items.length - eligibleIds.length,
+      items,
+    });
+  })
+);
+
 export default router;
