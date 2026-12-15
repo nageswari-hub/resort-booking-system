@@ -1,4 +1,6 @@
+Resolved `AdminDashboard.tsx` (`feat/admin-resort-search-shortcut` + `main` combined, and removed the stray prose/fence lines at the top):
 
+```tsx
 import { useEffect, useRef, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import {
@@ -9,18 +11,20 @@ import {
   Copy,
   Database,
   Download,
-  Plus,
+  MapPin,
   ScrollText,
   ShieldCheck,
   Users,
 } from 'lucide-react';
 import { DashboardShell } from '../components/DashboardShell';
 import { AdminLayout } from '../components/AdminLayout';
+import { AdminResortOnboarding } from '../components/AdminResortOnboarding';
 import { KpiCard } from '../components/KpiCard';
 import { StatusBadge } from '../components/StatusBadge';
 import { apiRequest } from '../lib/api';
-import { filterResortsByName } from '../lib/resortSearch.js';
+import { filterResortsByName, shouldClearResortSearchOnEscape } from '../lib/resortSearch.js';
 import { shouldFocusResortSearch } from '../lib/resortSearchShortcut.js';
+import { formatResortLocation } from '../lib/resortLocationLabel.js';
 import { sortResortsByName, type ResortNameSortDirection } from '../lib/adminResortSort.js';
 import { getAdminResortStatusSummary } from '../lib/adminResortStatusSummary.js';
 import { getResortProfileCompleteness } from '../lib/resortProfileCompleteness.js';
@@ -29,6 +33,7 @@ import { getAdminOverviewStats, getAdminSection } from '../lib/adminOverview.js'
 import { formatAccountCreatedAt } from '../lib/accountCreatedAt.js';
 import { adminUserRoles, buildAdminUserQuery, sortAdminUsers } from '../lib/adminUserFilters.js';
 import { getAdminUserStatus } from '../lib/adminUserStatus.js';
+import { getAdminUserResultCountLabel } from '../lib/adminUserResultCount.js';
 import { buildAdminUsersCsv } from '../lib/adminUsersCsv.js';
 import { formatCurrencyExact, formatDateShort } from '../lib/format';
 import { AuditLogItem, Resort, UserRole } from '../types';
@@ -79,6 +84,7 @@ export function AdminDashboard() {
   const [data, setData] = useState<AdminOverviewResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [copyFeedback, setCopyFeedback] = useState<{ bookingId: string; message: string; error: boolean } | null>(null);
+  const [resortNameCopyFeedback, setResortNameCopyFeedback] = useState<{ resortId: string; message: string; error: boolean } | null>(null);
   const [userEmailCopyFeedback, setUserEmailCopyFeedback] = useState<{ userId: string; message: string; error: boolean } | null>(null);
   const [userIdCopyFeedback, setUserIdCopyFeedback] = useState<{ userId: string; message: string; error: boolean } | null>(null);
   const [overviewError, setOverviewError] = useState('');
@@ -114,12 +120,6 @@ export function AdminDashboard() {
     type: 'success' | 'error';
     message: string;
   } | null>(null);
-
-  const [name, setName] = useState('');
-  const [location, setLocation] = useState('');
-  const [country, setCountry] = useState('');
-  const [tagline, setTagline] = useState('');
-  const [description, setDescription] = useState('');
 
   const loadOverview = async () => {
     setLoading(true);
@@ -180,20 +180,6 @@ export function AdminDashboard() {
     return () => { cancelled = true; };
   }, [section, userPage, userSearch, userRoleFilter, userStatusFilter, userPageRetry]);
 
-  const handleCreateResort = async (e: React.FormEvent) => {
-    e.preventDefault();
-    await apiRequest('/admin/resorts', {
-      method: 'POST',
-      body: JSON.stringify({ name, location, country, tagline, description }),
-    });
-    setName('');
-    setLocation('');
-    setCountry('');
-    setTagline('');
-    setDescription('');
-    await loadOverview();
-  };
-
   const handleResortStatus = async () => {
     if (!pendingResortStatus || updatingResortStatus) return;
 
@@ -249,6 +235,21 @@ export function AdminDashboard() {
       setCopyFeedback({ bookingId, message: 'Could not copy booking reference', error: true });
     }
     window.setTimeout(() => setCopyFeedback(null), 2500);
+  };
+
+  const handleCopyResortName = async (
+    event: React.MouseEvent<HTMLButtonElement>,
+    resortId: string,
+    resortName: string
+  ) => {
+    event.stopPropagation();
+    try {
+      await copyTextToClipboard(resortName);
+      setResortNameCopyFeedback({ resortId, message: 'Copied', error: false });
+    } catch {
+      setResortNameCopyFeedback({ resortId, message: 'Could not copy resort name', error: true });
+    }
+    window.setTimeout(() => setResortNameCopyFeedback(null), 2500);
   };
 
   const handleCopyUserEmail = async (
@@ -440,7 +441,14 @@ export function AdminDashboard() {
                       ref={resortSearchInputRef}
                       type="search"
                       value={resortSearch}
+                      maxLength={100}
                       onChange={(event) => setResortSearch(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (shouldClearResortSearchOnEscape(event.key, resortSearch)) {
+                          event.preventDefault();
+                          setResortSearch('');
+                        }
+                      }}
                       placeholder="Search resorts by name"
                       aria-label="Search resorts by name"
                       className="w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2.5 text-sm"
@@ -484,6 +492,23 @@ export function AdminDashboard() {
                               <h3 className="font-serif-display text-lg font-bold text-[#0F2926]">
                                 {r.name}
                               </h3>
+                              <button
+                                type="button"
+                                aria-label={`Copy resort name ${r.name}`}
+                                title="Copy resort name"
+                                onClick={(event) => handleCopyResortName(event, r._id, r.name)}
+                                className="rounded-full p-1.5 text-stone-500 hover:bg-stone-100 hover:text-[#0F2926]"
+                              >
+                                <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                              </button>
+                              {resortNameCopyFeedback?.resortId === r._id && (
+                                <span
+                                  role={resortNameCopyFeedback.error ? 'alert' : 'status'}
+                                  className={resortNameCopyFeedback.error ? 'text-xs text-red-700' : 'text-xs text-emerald-700'}
+                                >
+                                  {resortNameCopyFeedback.message}
+                                </span>
+                              )}
                               <StatusBadge status={r.status} />
                               <span
                                 role="status"
@@ -493,8 +518,9 @@ export function AdminDashboard() {
                                 {completeness.percentage}% Complete
                               </span>
                             </div>
-                            <p className="text-xs text-stone-500">
-                              {r.location}, {r.country}
+                            <p className="inline-flex items-center gap-1 text-xs text-stone-500">
+                              <MapPin aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+                              {formatResortLocation(r.location, r.country)}
                             </p>
                           </div>
                         </div>
@@ -525,61 +551,10 @@ export function AdminDashboard() {
                   )}
                 </div>
 
-                <div className="rounded-3xl border border-stone-200 bg-white p-6 shadow-xs lg:col-span-5">
-                  <h2 className="font-serif-display text-xl font-bold text-[#0F2926]">
-                    Onboard New Resort Property
-                  </h2>
-                  <form onSubmit={handleCreateResort} className="mt-4 space-y-3">
-                    <input
-                      type="text"
-                      required
-                      value={name}
-                      onChange={(e) => setName(e.target.value)}
-                      placeholder="Resort Name"
-                      className="w-full rounded-xl border border-stone-300 px-3.5 py-2 text-sm"
-                    />
-                    <div className="grid grid-cols-2 gap-3">
-                      <input
-                        type="text"
-                        required
-                        value={location}
-                        onChange={(e) => setLocation(e.target.value)}
-                        placeholder="City / Region"
-                        className="rounded-xl border border-stone-300 px-3.5 py-2 text-sm"
-                      />
-                      <input
-                        type="text"
-                        required
-                        value={country}
-                        onChange={(e) => setCountry(e.target.value)}
-                        placeholder="Country"
-                        className="rounded-xl border border-stone-300 px-3.5 py-2 text-sm"
-                      />
-                    </div>
-                    <input
-                      type="text"
-                      value={tagline}
-                      onChange={(e) => setTagline(e.target.value)}
-                      placeholder="Editorial tagline"
-                      className="w-full rounded-xl border border-stone-300 px-3.5 py-2 text-sm"
-                    />
-                    <textarea
-                      required
-                      rows={3}
-                      value={description}
-                      onChange={(e) => setDescription(e.target.value)}
-                      placeholder="Property description..."
-                      className="w-full rounded-xl border border-stone-300 px-3.5 py-2 text-sm"
-                    />
-                    <button
-                      type="submit"
-                      className="inline-flex w-full items-center justify-center gap-1.5 rounded-full bg-[#0F2926] py-2.5 text-sm font-semibold text-white hover:bg-[#173D38] cursor-pointer"
-                    >
-                      <Plus className="h-4 w-4" />
-                      Launch Resort
-                    </button>
-                  </form>
-                </div>
+                <AdminResortOnboarding
+                  managers={data.users}
+                  onPublished={async () => { await loadOverview(); }}
+                />
               </div>
             )}
 
@@ -657,6 +632,12 @@ export function AdminDashboard() {
                   </button>
                 </div>
 
+                {userPageData && !userPageLoading && !userPageError && (
+                  <p role="status" className="text-sm text-stone-600">
+                    {getAdminUserResultCountLabel(userPageData.pagination.totalUsers)}
+                  </p>
+                )}
+
                 <div className="overflow-x-auto rounded-3xl border border-stone-200 bg-white shadow-xs">
                   {userPageLoading ? (
                     <p role="status" className="px-5 py-12 text-center text-sm text-stone-500">Loading users…</p>
@@ -673,7 +654,7 @@ export function AdminDashboard() {
                     </div>
                   ) : users.length === 0 ? (
                     <p role="status" className="px-5 py-12 text-center text-sm text-stone-500">
-                      {userPageData?.pagination.totalUsers === 0
+                      {userPageData?.pagination.totalUsers === 0 && !userSearch.trim() && userRoleFilter === 'all' && userStatusFilter === 'all'
                         ? 'No user accounts are available.'
                         : 'No users match these filters. Try adjusting or clearing them.'}
                     </p>
@@ -1012,4 +993,4 @@ export function AdminDashboard() {
     </AdminLayout>
   );
 }
-
+```

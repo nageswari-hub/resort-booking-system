@@ -4,6 +4,7 @@ import { Booking } from '../models/Booking.js';
 import { Room, HousekeepingStatus, CLEANING_ITEMS } from '../models/Room.js';
 import { ServiceRequest } from '../models/ServiceRequest.js';
 import { AuditLog } from '../models/AuditLog.js';
+import { NotificationRead } from '../models/NotificationRead.js';
 import { HandoverNote, handoverCategories } from '../models/HandoverNote.js';
 import { Resort } from '../models/Resort.js';
 import { User } from '../models/User.js';
@@ -52,6 +53,68 @@ function staffResortId(req: Request) {
   }
   return getScopedResortId(req, requested as string | undefined);
 }
+
+router.patch('/notifications/read', asyncHandler(async (req, res) => {
+  const resortId = staffResortId(req);
+  if (!resortId) throw new AppError(400, 'Select a resort.');
+  const { key } = z.object({
+    key: z.string().regex(/^(arrival|checkout|urgent|cleaning):[a-f0-9]{24}:\d{1,13}$/),
+  }).strict().parse(req.body);
+  const [kind, _id, version] = key.split(':');
+  const scope = { _id, resortId };
+  const stamp = new Date(Number(version));
+  const current = kind === 'urgent'
+    ? await ServiceRequest.exists({ ...scope, updatedAt: stamp, priority: 'urgent', status: { $in: ['open', 'in_progress'] } })
+    : kind === 'cleaning'
+      ? await Room.exists({ ...scope, updatedAt: stamp, isActive: true, housekeepingStatus: { $in: ['dirty', 'cleaning'] } })
+      : await Booking.exists({ ...scope, ...(kind === 'arrival'
+        ? { status: 'confirmed', checkIn: stamp }
+        : { status: 'checked_in', checkedOutAt: null, checkOut: stamp }) });
+  if (!current) throw new AppError(404, 'Notification no longer available.');
+  const receipt = { resortId, userId: req.user!.userId, key };
+  await NotificationRead.updateOne(receipt, { $setOnInsert: receipt }, { upsert: true });
+  res.json({ key });
+}));
+
+router.get('/daily-operations.csv', asyncHandler(async (req, res) => {
+  const resortId = staffResortId(req);
+  if (!resortId) throw new AppError(400, 'Select a resort.');
+  const date = z.string().date().parse(req.query.date);
+  const today = new Date().toISOString().slice(0, 10);
+  if (date > today) throw new AppError(400, 'Select today or an earlier date.');
+  const start = new Date(date);
+  const end = new Date(start.getTime() + 86400000);
+  const day = { $gte: start, $lt: end };
+  const stays = { resortId, status: { $ne: 'cancelled' } };
+  const rooms = { resortId, isActive: true };
+  const tickets = { resortId, createdAt: day };
+
+  // Only current room status is stored. Reconstruct past nights from actual stays.
+  const occupiedFilter = date === today
+    ? { housekeepingStatus: 'occupied' }
+    : { _id: { $in: await Booking.distinct('roomId', {
+        ...stays, checkedInAt: { $lt: end },
+        $or: [{ checkedOutAt: { $gte: end } }, { status: 'checked_in', checkedOutAt: null }],
+      }) } };
+  const [arrivals, departures, checkIns, checkouts, total, occupied, open, pending, resolved] = await Promise.all([
+    Booking.countDocuments({ ...stays, checkIn: day }),
+    Booking.countDocuments({ ...stays, checkOut: day }),
+    Booking.countDocuments({ ...stays, checkedInAt: day }),
+    Booking.countDocuments({ ...stays, checkedOutAt: day }),
+    Room.countDocuments(rooms),
+    Room.countDocuments({ ...rooms, ...occupiedFilter }),
+    ServiceRequest.countDocuments({ ...tickets, status: 'open' }),
+    ServiceRequest.countDocuments({ ...tickets, status: 'in_progress' }),
+    ServiceRequest.countDocuments({ ...tickets, status: 'resolved' }),
+  ]);
+
+  // Restrict cells to fixed headings, a validated ISO date and numeric aggregates.
+  const header = 'Date (UTC),Arrivals,Departures,Check-ins,Checkouts,Active rooms,Occupied rooms,Occupancy (%),Tickets created,Open,In progress,Resolved';
+  const row = [date, arrivals, departures, checkIns, checkouts, total, occupied,
+    total ? Math.round(100 * occupied / total) : 0, open + pending + resolved, open, pending, resolved];
+  res.set('Cache-Control', 'no-store').attachment(`daily-operations-${date}.csv`)
+    .type('text/csv').send(`${header}\r\n${row.join(',')}\r\n`);
+}));
 
 const ticketActions = ['SERVICE_REQUEST_CREATED', 'SERVICE_TICKET_UPDATED'];
 const activityFilters = z.object({
@@ -223,7 +286,7 @@ router.get(
       Booking.countDocuments({ ...resortFilter, checkedInAt: today }),
       Booking.countDocuments({ ...resortFilter, checkedOutAt: today }),
       ServiceRequest.find({ ...resortFilter, status: { $in: ['open', 'in_progress'] } })
-        .select('priority createdAt assignedTo')
+        .select('priority createdAt updatedAt assignedTo title')
         .populate<{ assignedTo: { fullName: string } | null }>('assignedTo', 'fullName')
         .lean(),
       Booking.find({ ...resortFilter, status: 'confirmed', earlyCheckInStatus: { $exists: true } })
@@ -354,22 +417,45 @@ router.get(
     const upcomingDepartures = activeDepartures.filter(b => b.checkOut >= startOfToday);
     const checkoutTimes = new Map(resorts.map(r => [String(r._id), r.checkOutTime]));
     // Normal bookings store a date at noon UTC. Only approved extensions override the resort hour.
-    const checkoutDeadlines = activeDepartures.filter(b => b.checkOut < endOfToday).map(b => {
+    const checkoutAlerts = activeDepartures.filter(b => b.checkOut < endOfToday).map(b => {
       const time = b.lateCheckoutStatus === 'approved' ? b.requestedCheckoutTime : checkoutTimes.get(String(b.resortId));
       const due = new Date(b.checkOut);
       if (time) {
         const [hours, minutes] = time.split(':').map(Number);
         due.setUTCHours(hours, minutes, 0, 0);
       }
-      return { _id: b._id, guestName: b.guestId?.fullName, roomNumber: b.roomId?.roomNumber, due };
+      return { key: `checkout:${b._id}:${b.checkOut.getTime()}`,
+        _id: b._id, guestName: b.guestId?.fullName, roomNumber: b.roomId?.roomNumber, due };
     });
     const expectedArrivals = upcomingArrivals.filter(b => b.checkIn < endOfToday).length;
     const expectedDepartures = upcomingDepartures.filter(b => b.checkOut < endOfToday).length;
+    // Use the unfiltered overview collections so table filters never hide alerts.
+    const notifications = resortId ? [
+      ...checkoutAlerts.map(b => ({
+        key: b.key,
+        message: `Overdue checkout · Room ${b.roomNumber ?? 'unassigned'}`, due: b.due,
+      })),
+      ...pending.filter(t => t.priority === 'urgent').map(t => ({
+        key: `urgent:${t._id}:${t.updatedAt.getTime()}`, message: `Urgent ticket · ${t.title}`,
+      })),
+      ...rooms.filter(r => ['dirty', 'cleaning'].includes(r.housekeepingStatus)).map(r => ({
+        key: `cleaning:${r._id}:${r.updatedAt.getTime()}`,
+        message: `Housekeeping · Room ${r.roomNumber} · ${r.housekeepingStatus}`,
+      })),
+      ...upcomingArrivals.map(b => ({
+        key: `arrival:${b._id}:${b.checkIn.getTime()}`,
+        message: `Upcoming arrival · ${b.bookingCode} · ${b.checkIn.toISOString().slice(0, 10)}`,
+      })),
+    ] : [];
+    const read = new Set(notifications.length ? await NotificationRead.distinct('key', {
+      resortId, userId: req.user!.userId, key: { $in: notifications.map(n => n.key) },
+    }) : []);
     res.json({
+      notifications: notifications.map(n => ({ ...n, read: read.has(n.key) })),
       activeResortId: resortId || null,
       upcomingArrivals,
       upcomingDepartures,
-      checkoutDeadlines,
+      checkoutDeadlines: checkoutAlerts.map(({ key, ...deadline }) => deadline),
       operations: { expectedArrivals, expectedDepartures, checkIns, checkouts, pendingTickets: pending.length },
       ticketDeadlines: pending.filter(t => t.createdAt).map(t => ({
         _id: t._id, priority: t.priority, assignee: t.assignedTo?.fullName,

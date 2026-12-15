@@ -1,4 +1,5 @@
 import mongoose, { Schema, Document, Types } from 'mongoose';
+import { ACCESSIBILITY_FEATURES } from '../config/accessibility.js';
 
 export type RoomCategory = 'suite' | 'villa' | 'cabana' | 'penthouse';
 
@@ -12,6 +13,7 @@ export interface IRoomType extends Document {
   sizeSqFt: number;
   bedConfig: string;
   amenities: string[];
+  accessibilityFeatures?: string[];
   images: string[];
   active: boolean;
   createdAt: Date;
@@ -34,6 +36,10 @@ const roomTypeSchema = new Schema<IRoomType>(
     sizeSqFt: { type: Number, default: 650 },
     bedConfig: { type: String, default: '1 King Bed' },
     amenities: [{ type: String }],
+    accessibilityFeatures: {
+      type: [{ type: String, enum: ACCESSIBILITY_FEATURES }],
+      default: [],
+    },
     images: [{ type: String }],
     active: { type: Boolean, default: true },
   },

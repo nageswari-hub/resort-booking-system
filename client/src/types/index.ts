@@ -15,6 +15,8 @@ export interface Resort {
   slug: string;
   location: string;
   country: string;
+  contactEmail?: string;
+  contactPhone?: string;
   tagline: string;
   description: string;
   heroImage: string;
@@ -51,6 +53,7 @@ export interface RoomType {
   sizeSqFt: number;
   bedConfig: string;
   amenities: string[];
+  accessibilityFeatures?: string[];
   images: string[];
   active?: boolean;
   availableCount?: number | null;
@@ -121,6 +124,7 @@ export interface RoomUnit {
   roomNumber: string;
   floor: number;
   housekeepingStatus: 'available' | 'occupied' | 'dirty' | 'cleaning' | 'maintenance';
+  isActive?: boolean;
   notes?: string;
 }
 
