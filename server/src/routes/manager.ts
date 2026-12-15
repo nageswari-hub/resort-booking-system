@@ -1352,4 +1352,124 @@ router.get(
   })
 );
 
+const bulkImportSchema = z.object({
+  resortId: z.string().min(1).optional(),
+  csvContent: z.string().min(1).max(1024 * 1024),
+  confirm: z.boolean().default(false),
+});
+
+router.post(
+  '/rooms/bulk-import',
+  validateBody(bulkImportSchema),
+  asyncHandler(async (req, res) => {
+    const isAdmin = req.user?.role === 'admin';
+    const assignedResortId = req.user?.assignedResortId;
+    if (!isAdmin && !assignedResortId) {
+      throw new AppError(403, 'No resort assigned to this manager account');
+    }
+    const targetResortId = isAdmin ? req.body.resortId : assignedResortId;
+    if (!targetResortId) {
+      throw new AppError(400, 'resortId is required');
+    }
+
+    const lines = req.body.csvContent
+      .split(/\r?\n/)
+      .map((l: string) => l.trim())
+      .filter(Boolean);
+
+    if (lines.length < 2) {
+      throw new AppError(400, 'CSV must include a header row and at least one data row.');
+    }
+    if (lines.length - 1 > 500) {
+      throw new AppError(400, 'Bulk import is limited to 500 rooms per upload.');
+    }
+
+    const [roomTypes, existingRooms] = await Promise.all([
+      RoomType.find({ resortId: targetResortId }).select('_id name').lean(),
+      Room.find({ resortId: targetResortId }).select('roomNumber').lean(),
+    ]);
+
+    const existingSet = new Set(existingRooms.map((r) => r.roomNumber.trim().toLowerCase()));
+    const seenInCsv = new Set<string>();
+
+    const parsedRows = lines.slice(1).map((line: string, idx: number) => {
+      const cols = line.split(',').map((c: string) => c.trim());
+      const roomNumber = cols[0] || '';
+      const floorRaw = cols[1] || '';
+      const roomTypeRef = cols[2] || '';
+      const floor = Number(floorRaw);
+
+      const errors: string[] = [];
+      if (!roomNumber || roomNumber.length > 20) {
+        errors.push('Room number must be 1–20 characters.');
+      } else {
+        const key = roomNumber.toLowerCase();
+        if (seenInCsv.has(key)) errors.push('Duplicate room number in CSV.');
+        else if (existingSet.has(key)) errors.push('Room number already exists in resort.');
+        seenInCsv.add(key);
+      }
+
+      if (!Number.isInteger(floor) || floor < 1 || floor > 50) {
+        errors.push('Floor must be an integer between 1 and 50.');
+      }
+
+      const matchedRt = roomTypes.find(
+        (rt) =>
+          rt._id.toString() === roomTypeRef ||
+          rt.name.trim().toLowerCase() === roomTypeRef.toLowerCase()
+      );
+      if (!matchedRt) {
+        errors.push(`Unknown room category "${roomTypeRef}" for this resort.`);
+      }
+
+      return {
+        rowNumber: idx + 2,
+        roomNumber,
+        floor: Number.isInteger(floor) ? floor : null,
+        roomTypeId: matchedRt?._id.toString() ?? null,
+        roomTypeName: matchedRt?.name ?? roomTypeRef,
+        valid: errors.length === 0,
+        error: errors.join(' '),
+      };
+    });
+
+    const validRows = parsedRows.filter((r: { valid: boolean }) => r.valid);
+    const invalidCount = parsedRows.length - validRows.length;
+
+    if (!req.body.confirm || invalidCount > 0) {
+      return res.json({
+        preview: true,
+        totalRows: parsedRows.length,
+        validCount: validRows.length,
+        invalidCount,
+        rows: parsedRows,
+      });
+    }
+
+    const docs = validRows.map((r: { roomTypeId: string | null; roomNumber: string; floor: number | null }) => ({
+      resortId: targetResortId,
+      roomTypeId: r.roomTypeId,
+      roomNumber: r.roomNumber,
+      floor: r.floor ?? 1,
+      housekeepingStatus: 'available',
+      isActive: true,
+    }));
+
+    const inserted = await Room.insertMany(docs);
+
+    await recordAudit({
+      req,
+      action: 'ROOMS_BULK_IMPORTED',
+      entityType: 'Room',
+      entityId: targetResortId,
+      details: `Bulk imported ${inserted.length} rooms`,
+    });
+
+    res.status(201).json({
+      preview: false,
+      importedCount: inserted.length,
+    });
+  })
+);
+
 export default router;
