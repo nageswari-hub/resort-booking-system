@@ -6,6 +6,10 @@ export interface CheckoutDeadline {
 }
 
 export function overdueCheckouts(deadlines: CheckoutDeadline[], now: Date) {
+  return overdueItems(deadlines, now);
+}
+
+export function overdueItems<T extends { due: string }>(deadlines: T[], now: Date) {
   return deadlines
     .map(stay => ({ ...stay, elapsed: now.getTime() - Date.parse(stay.due) }))
     .filter(stay => stay.elapsed > 0)
