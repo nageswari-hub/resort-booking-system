@@ -6,7 +6,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "test": "node --test src/lib/resortSearch.test.js src/lib/clipboard.test.js src/lib/adminOverview.test.js src/lib/adminAnalytics.test.js",
+    "test": "node --test src/lib/resortSearch.test.js src/lib/clipboard.test.js src/lib/adminOverview.test.js src/lib/adminAnalytics.test.js src/lib/adminUserFilters.test.js",
     "build": "tsc -b && vite build",
     "preview": "vite preview"
   },

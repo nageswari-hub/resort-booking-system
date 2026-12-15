@@ -82,6 +82,27 @@ describe('Resort Booking Platform API', () => {
     expect(response.body.auditLogs[0]).toHaveProperty('createdAt');
   });
 
+  it('provides real user search and filter fields only to platform admins', async () => {
+    const { User } = await import('../models/User.js');
+    const response = await request(app)
+      .get('/api/admin/overview')
+      .set('Authorization', `Bearer ${adminToken}`);
+
+    expect(response.status).toBe(200);
+    expect(response.body.users).toHaveLength(await User.countDocuments());
+    response.body.users.forEach((user: { fullName: string; email: string; role: string; isActive: boolean }) => {
+      expect(user.fullName).toBeTruthy();
+      expect(user.email).toBeTruthy();
+      expect(['guest', 'staff', 'manager', 'admin']).toContain(user.role);
+      expect(typeof user.isActive).toBe('boolean');
+    });
+
+    const nonAdmin = await request(app)
+      .get('/api/admin/overview')
+      .set('Authorization', `Bearer ${managerToken}`);
+    expect(nonAdmin.status).toBe(403);
+  });
+
   describe('Admin dashboard analytics', () => {
     it('returns daily booking, registration, and resort creation counts for each supported range', async () => {
       const { Booking } = await import('../models/Booking.js');
