@@ -655,6 +655,42 @@ describe('Resort Booking Platform API', () => {
       expect(res.body.operations.expectedArrivals).toBe(0);
     });
 
+    it('lists only in-house resort departures by checkout date regardless of queue filters', async () => {
+      const today = new Date();
+      today.setUTCHours(0, 0, 0, 0);
+      const lastDay = new Date(today);
+      lastDay.setUTCDate(lastDay.getUTCDate() + 6);
+      lastDay.setUTCHours(23, 59, 59, 999);
+      await Booking.updateOne({ bookingCode: 'AUR-90421A' }, { checkOut: today });
+      await Booking.updateOne({ bookingCode: 'AUR-31984E' }, {
+        status: 'checked_in', checkedOutAt: null, checkOut: lastDay,
+      });
+      const res = await request(app).get('/api/staff/overview?view=arrivals')
+        .set('Authorization', `Bearer ${staffToken}`).expect(200);
+      expect(res.body.upcomingDepartures).toEqual([
+        expect.objectContaining({
+          bookingCode: 'AUR-90421A', status: 'checked_in', checkOut: today.toISOString(),
+          guestId: expect.objectContaining({ fullName: expect.any(String) }),
+          roomId: expect.objectContaining({ roomNumber: '101' }),
+        }),
+        expect.objectContaining({ bookingCode: 'AUR-31984E', checkOut: lastDay.toISOString() }),
+      ]);
+      expect(res.body.operations.expectedDepartures).toBe(1);
+    });
+
+    it('excludes overdue, completed and out-of-window departures', async () => {
+      const boundary = new Date();
+      boundary.setUTCHours(0, 0, 0, 0);
+      boundary.setUTCDate(boundary.getUTCDate() + 7);
+      await Booking.updateOne({ bookingCode: 'AUR-90421A' }, { checkOut: boundary });
+      await Booking.updateOne({ bookingCode: 'AUR-31984E' }, { status: 'checked_in', checkedOutAt: null });
+      await Booking.updateOne({ bookingCode: 'AUR-77102B' }, { status: 'checked_out', checkedOutAt: new Date() });
+      const res = await request(app).get('/api/staff/overview')
+        .set('Authorization', `Bearer ${staffToken}`).expect(200);
+      expect(res.body.upcomingDepartures).toEqual([]);
+      expect(res.body.operations.expectedDepartures).toBe(0);
+    });
+
     it('keeps today’s resort totals independent of booking and ticket filters', async () => {
       const today = new Date();
       await Booking.updateOne({ bookingCode: 'AUR-90421A' }, { checkOut: today });

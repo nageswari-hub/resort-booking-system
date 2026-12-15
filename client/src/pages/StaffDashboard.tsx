@@ -38,11 +38,14 @@ interface StaffUser {
   email: string;
 }
 
+type UpcomingBooking = Pick<Booking, '_id' | 'bookingCode' | 'checkIn' | 'checkOut' | 'status'> & {
+  guestId: { fullName: string } | null;
+  roomId: { roomNumber: string } | null;
+};
+
 interface StaffOverview {
-  upcomingArrivals: Array<Pick<Booking, '_id' | 'bookingCode' | 'checkIn' | 'status'> & {
-    guestId: { fullName: string } | null;
-    roomId: { roomNumber: string } | null;
-  }>;
+  upcomingArrivals: UpcomingBooking[];
+  upcomingDepartures: UpcomingBooking[];
   operations: {
     expectedArrivals: number;
     expectedDepartures: number;
@@ -467,28 +470,31 @@ export function StaffDashboard() {
         />
       </div>
 
-      {data && (
-        <section className="mt-6">
+      {data && ([
+        { title: 'Upcoming arrivals', rows: data.upcomingArrivals, field: 'checkIn', column: 'Arrival date', empty: 'confirmed arrivals' },
+        { title: 'Upcoming departures', rows: data.upcomingDepartures, field: 'checkOut', column: 'Checkout date', empty: 'scheduled departures' },
+      ] as const).map(({ title, rows, field, column, empty }) => (
+        <section key={field} className="mt-6">
           <h2 className="mb-3 flex items-center gap-2 text-lg font-semibold text-[#0F2926]">
-            <Calendar className="h-5 w-5" /> Upcoming arrivals
+            <Calendar className="h-5 w-5" /> {title}
             <span className="text-sm font-normal text-stone-600">Next 7 days, including today (UTC)</span>
           </h2>
           <div className="max-h-80 overflow-auto rounded-3xl border border-stone-200 bg-white shadow-sm">
-            {data.upcomingArrivals.length === 0 ? (
-              <p className="px-5 py-4 text-sm text-stone-600">No confirmed arrivals in the next 7 days.</p>
+            {rows.length === 0 ? (
+              <p className="px-5 py-4 text-sm text-stone-600">No {empty} in the next 7 days.</p>
             ) : (
-              <table aria-label="Upcoming arrivals" className="w-full whitespace-nowrap text-left text-sm">
+              <table aria-label={title} className="w-full whitespace-nowrap text-left text-sm">
                 <thead className="sticky top-0 bg-[#FAF8F5] text-xs uppercase tracking-wider text-stone-500">
                   <tr>
-                    {['Arrival date', 'Guest', 'Booking code', 'Room', 'Status'].map(label => (
+                    {[column, 'Guest', 'Booking code', 'Room', 'Status'].map(label => (
                       <th key={label} className="px-5 py-3.5">{label}</th>
                     ))}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-stone-100">
-                  {data.upcomingArrivals.map(booking => (
+                  {rows.map(booking => (
                     <tr key={booking._id} className="hover:bg-stone-50/70">
-                      <td className="px-5 py-4">{formatDateShort(booking.checkIn)}</td>
+                      <td className="px-5 py-4">{formatDateShort(booking[field])}</td>
                       <td className="px-5 py-4 font-semibold text-[#0F2926]">{booking.guestId?.fullName || 'Guest'}</td>
                       <td className="px-5 py-4 font-mono text-xs font-bold text-[#9E7840]">{booking.bookingCode}</td>
                       <td className="px-5 py-4">{booking.roomId?.roomNumber || 'Unassigned'}</td>
@@ -500,7 +506,7 @@ export function StaffDashboard() {
             )}
           </div>
         </section>
-      )}
+      ))}
 
       {/* Tabs */}
       <div className="mt-8 flex flex-wrap gap-2">

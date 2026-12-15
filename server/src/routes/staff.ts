@@ -107,15 +107,17 @@ router.get(
     // Keep daily totals independent of list filters and result limits.
     const endOfWeek = new Date(startOfToday);
     endOfWeek.setUTCDate(endOfWeek.getUTCDate() + 7);
-    const [upcomingArrivals, expectedDepartures, checkIns, checkouts, pendingTickets,
-      resorts, bookings, rooms, tickets, staffUsers] = await Promise.all([
-      Booking.find({ ...arrivals, checkIn: { $gte: startOfToday, $lt: endOfWeek } })
-        .select('bookingCode guestId roomId checkIn status')
+    const upcoming = (field: 'checkIn' | 'checkOut', status: string) =>
+      Booking.find({ ...resortFilter, status, [field]: { $gte: startOfToday, $lt: endOfWeek } })
+        .select('bookingCode guestId roomId checkIn checkOut status')
         .populate('guestId', 'fullName')
         .populate('roomId', 'roomNumber')
-        .sort({ checkIn: 1, bookingCode: 1 })
-        .lean(),
-      Booking.countDocuments(departures),
+        .sort({ [field]: 1, bookingCode: 1 })
+        .lean();
+    const [upcomingArrivals, upcomingDepartures, checkIns, checkouts, pendingTickets,
+      resorts, bookings, rooms, tickets, staffUsers] = await Promise.all([
+      upcoming('checkIn', arrivals.status),
+      upcoming('checkOut', departures.status),
       Booking.countDocuments({ ...resortFilter, checkedInAt: today }),
       Booking.countDocuments({ ...resortFilter, checkedOutAt: today }),
       ServiceRequest.countDocuments({ ...resortFilter, status: { $ne: 'resolved' } }),
@@ -177,9 +179,11 @@ router.get(
     filteredBookings = filteredBookings.slice(0, 80);
 
     const expectedArrivals = upcomingArrivals.filter(b => b.checkIn < endOfToday).length;
+    const expectedDepartures = upcomingDepartures.filter(b => b.checkOut < endOfToday).length;
     res.json({
       activeResortId: resortId || null,
       upcomingArrivals,
+      upcomingDepartures,
       operations: { expectedArrivals, expectedDepartures, checkIns, checkouts, pendingTickets },
       resorts,
       bookings: filteredBookings,
