@@ -19,7 +19,7 @@ import { AdminLayout } from '../components/AdminLayout';
 import { KpiCard } from '../components/KpiCard';
 import { StatusBadge } from '../components/StatusBadge';
 import { apiRequest } from '../lib/api';
-import { filterResortsByName } from '../lib/resortSearch.js';
+import { filterResortsByName, shouldClearResortSearchOnEscape } from '../lib/resortSearch.js';
 import { sortResortsByName, type ResortNameSortDirection } from '../lib/adminResortSort.js';
 import { getAdminResortStatusSummary } from '../lib/adminResortStatusSummary.js';
 import { getResortProfileCompleteness } from '../lib/resortProfileCompleteness.js';
@@ -425,6 +425,12 @@ export function AdminDashboard() {
                       type="search"
                       value={resortSearch}
                       onChange={(event) => setResortSearch(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (shouldClearResortSearchOnEscape(event.key, resortSearch)) {
+                          event.preventDefault();
+                          setResortSearch('');
+                        }
+                      }}
                       placeholder="Search resorts by name"
                       aria-label="Search resorts by name"
                       className="w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2.5 text-sm"
