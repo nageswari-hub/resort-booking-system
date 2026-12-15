@@ -112,7 +112,7 @@ export interface Booking {
 export interface RoomUnit {
   _id: string;
   resortId: string | { _id: string; name: string };
-  roomTypeId: { _id: string; name: string; category: string; basePrice?: number };
+  roomTypeId: { _id: string; name: string; category: string; basePrice?: number; maxGuests?: number };
   roomNumber: string;
   floor: number;
   housekeepingStatus: 'available' | 'occupied' | 'dirty' | 'cleaning' | 'maintenance';

@@ -1491,6 +1491,36 @@ describe('Resort Booking Platform API', () => {
   });
 
   describe('Staff Dashboard Housekeeping Filters', () => {
+    it('combines ready status, type, minimum capacity and floor within the assigned resort', async () => {
+      const overview = (query = {}) => request(app).get('/api/staff/overview')
+        .set('Authorization', `Bearer ${staffToken}`).query(query).expect(200);
+      const { body: all } = await overview();
+      type Unit = { housekeepingStatus: string; floor: number; roomTypeId: { _id: string; maxGuests: number } };
+      const ready = all.rooms.filter((room: Unit) => room.housekeepingStatus === 'available');
+      expect(ready.length).toBeGreaterThan(0);
+      const { floor, roomTypeId } = ready[0];
+      const filters = { roomStatus: 'available', roomFloor: floor, roomType: roomTypeId._id };
+      const { body } = await overview({ ...filters, roomGuests: roomTypeId.maxGuests });
+      expect(body.rooms).toEqual(ready.filter((room: Unit) =>
+        room.floor === floor && room.roomTypeId._id === roomTypeId._id));
+      const empty = await overview({ ...filters, roomGuests: roomTypeId.maxGuests + 1 });
+      expect(empty.body.rooms).toEqual([]);
+      expect(empty.body.roomOptions).toEqual(all.roomOptions);
+      expect((await overview()).body.rooms).toEqual(all.rooms);
+    });
+
+    it('includes larger rooms and excludes every non-ready status', async () => {
+      const res = await request(app).get('/api/staff/overview')
+        .query({ roomGuests: 1, roomStatus: 'available' })
+        .set('Authorization', `Bearer ${staffToken}`).expect(200);
+      expect(res.body.rooms).toHaveLength(res.body.occupancy.available);
+      for (const room of res.body.rooms) {
+        expect(room.housekeepingStatus).toBe('available');
+        expect(room.roomTypeId.maxGuests).toBeGreaterThanOrEqual(1);
+        expect(room.resortId._id).toBe(res.body.activeResortId);
+      }
+    });
+
     it('counts active rooms across the assigned resort before applying housekeeping filters', async () => {
       const { body } = await request(app).get('/api/staff/overview')
         .query({ roomFloor: '99', roomStatus: 'available' })
