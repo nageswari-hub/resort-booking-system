@@ -1267,4 +1267,123 @@ router.get(
   })
 );
 
+const simulatePricingSchema = z.object({
+  roomTypeId: z.string().min(1),
+  checkIn: z.string().min(1),
+  checkOut: z.string().min(1),
+  proposedRule: z.object({
+    title: z.string().trim().min(1).max(100).default('Proposed Rule'),
+    startDate: z.string().min(1),
+    endDate: z.string().min(1),
+    multiplier: z.number().min(0.3).max(5.0),
+    fixedAdjustment: z.number().default(0),
+  }),
+});
+
+router.post(
+  '/pricing-simulate',
+  validateBody(simulatePricingSchema),
+  asyncHandler(async (req, res) => {
+    const roomType = await RoomType.findById(req.body.roomTypeId).lean();
+    if (!roomType) throw new AppError(404, 'Room category not found.');
+
+    if (
+      req.user?.role !== 'admin' &&
+      (!req.user?.assignedResortId || roomType.resortId.toString() !== req.user.assignedResortId)
+    ) {
+      throw new AppError(403, 'You can only simulate pricing for your assigned resort');
+    }
+
+    const checkIn = new Date(`${req.body.checkIn}T00:00:00.000Z`);
+    const checkOut = new Date(`${req.body.checkOut}T00:00:00.000Z`);
+    const propStart = new Date(`${req.body.proposedRule.startDate}T00:00:00.000Z`);
+    const propEnd = new Date(`${req.body.proposedRule.endDate}T00:00:00.000Z`);
+
+    if (
+      Number.isNaN(checkIn.getTime()) ||
+      Number.isNaN(checkOut.getTime()) ||
+      Number.isNaN(propStart.getTime()) ||
+      Number.isNaN(propEnd.getTime())
+    ) {
+      throw new AppError(400, 'Invalid date format. Use YYYY-MM-DD.');
+    }
+    if (checkIn >= checkOut) {
+      throw new AppError(400, 'checkOut must be after checkIn.');
+    }
+    if (propStart > propEnd) {
+      throw new AppError(400, 'Proposed rule startDate must be before or equal to endDate.');
+    }
+
+    const nights = Math.round((checkOut.getTime() - checkIn.getTime()) / 86400000);
+    if (nights > 60) {
+      throw new AppError(400, 'Simulation window cannot exceed 60 nights.');
+    }
+
+    const activeRules = await PricingRule.find({
+      resortId: roomType.resortId,
+      active: true,
+      $or: [{ roomTypeId: null }, { roomTypeId: roomType._id }],
+    }).lean();
+
+    const perNight: Array<{
+      date: string;
+      existingPrice: number;
+      proposedPrice: number;
+      difference: number;
+    }> = [];
+
+    let existingTotal = 0;
+    let proposedTotal = 0;
+
+    for (let i = 0; i < nights; i++) {
+      const night = new Date(checkIn);
+      night.setUTCDate(night.getUTCDate() + i);
+      const dateStr = night.toISOString().slice(0, 10);
+
+      let existingPrice = roomType.basePrice;
+      for (const r of activeRules) {
+        if (night >= new Date(r.startDate) && night <= new Date(r.endDate)) {
+          existingPrice = existingPrice * r.multiplier + r.fixedAdjustment;
+        }
+      }
+      existingPrice = Math.max(1, Math.round(existingPrice * 100) / 100);
+
+      let proposedPrice = existingPrice;
+      if (night >= propStart && night <= propEnd) {
+        proposedPrice = Math.max(
+          1,
+          Math.round((existingPrice * req.body.proposedRule.multiplier + req.body.proposedRule.fixedAdjustment) * 100) / 100
+        );
+      }
+
+      existingTotal += existingPrice;
+      proposedTotal += proposedPrice;
+
+      perNight.push({
+        date: dateStr,
+        existingPrice,
+        proposedPrice,
+        difference: Math.round((proposedPrice - existingPrice) * 100) / 100,
+      });
+    }
+
+    existingTotal = Math.round(existingTotal * 100) / 100;
+    proposedTotal = Math.round(proposedTotal * 100) / 100;
+    const difference = Math.round((proposedTotal - existingTotal) * 100) / 100;
+    const percentageDifference =
+      existingTotal > 0 ? Math.round((difference / existingTotal) * 1000) / 10 : 0;
+
+    res.json({
+      isSimulation: true,
+      roomTypeName: roomType.name,
+      nights,
+      existingTotal,
+      proposedTotal,
+      difference,
+      percentageDifference,
+      perNight,
+    });
+  })
+);
+
 export default router;
