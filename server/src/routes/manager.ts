@@ -1,5 +1,9 @@
+Resolved `server/src/routes/manager.ts` (`feat/manager-room-qr-labels` + `main` routes all preserved; replace entire file):
+
+```ts
 import { Router } from 'express';
 import mongoose from 'mongoose';
+import { OccupancyThreshold } from '../models/OccupancyThreshold.js';
 import fs from 'fs/promises';
 import path from 'path';
 import crypto from 'crypto';
@@ -8,12 +12,15 @@ import { Resort } from '../models/Resort.js';
 import { RoomType } from '../models/RoomType.js';
 import { Room } from '../models/Room.js';
 import { Booking } from '../models/Booking.js';
+import { RateTemplate } from '../models/RateTemplate.js';
+import { ResortEvent } from '../models/ResortEvent.js';
 import { PricingRule } from '../models/PricingRule.js';
 import { asyncHandler, AppError } from '../middleware/errorHandler.js';
 import { getScopedResortId, requireAuth, requireRole } from '../middleware/auth.js';
 import { validateBody } from '../middleware/validate.js';
 import { getResortAnalytics } from '../services/analytics.js';
 import { recordAudit } from '../services/audit.js';
+import { accessibilityFeaturesSchema } from '../config/accessibility.js';
 
 const router = Router();
 router.use(requireAuth, requireRole('manager', 'admin'));
@@ -42,6 +49,7 @@ const createRoomTypeSchema = z.object({
   sizeSqFt: z.number().int().min(200).optional(),
   bedConfig: z.string().trim().optional(),
   amenities: z.array(amenityItemSchema).optional(),
+  accessibilityFeatures: accessibilityFeaturesSchema,
   imageUrl: z.string().trim().url().optional().or(z.literal('')),
   active: z.boolean().optional(),
 });
@@ -53,6 +61,7 @@ const updateRoomTypeSchema = z.object({
   basePrice: z.number().min(50).optional(),
   maxGuests: z.number().int().min(1).max(12).optional(),
   amenities: z.array(amenityItemSchema).optional(),
+  accessibilityFeatures: accessibilityFeaturesSchema,
   imageUrl: z.string().trim().url().optional().or(z.literal('')),
   active: z.boolean().optional(),
 });
@@ -448,6 +457,7 @@ router.post(
       sizeSqFt: req.body.sizeSqFt,
       bedConfig: req.body.bedConfig,
       amenities: req.body.amenities ?? [],
+      accessibilityFeatures: req.body.accessibilityFeatures ?? [],
       active: req.body.active ?? true,
       images: [imageUrl || defaultImage],
     });
@@ -841,7 +851,6 @@ router.patch(
 
 router.get(
   '/room-type-performance',
-  '/booking-pickup-pace',
   asyncHandler(async (req, res) => {
     const requestedResortId = req.query.resortId as string | undefined;
     if (
@@ -851,7 +860,6 @@ router.get(
       requestedResortId !== req.user.assignedResortId
     ) {
       throw new AppError(403, 'You can only view room-type performance for your assigned resort');
-      throw new AppError(403, 'You can only view booking pickup pace for your assigned resort');
     }
     const resortId = getScopedResortId(req, requestedResortId);
 
@@ -895,22 +903,6 @@ router.get(
             ...resortFilter,
             status: { $ne: 'cancelled' },
             checkIn: { $gte: windowStart, $lt: windowEndExclusive },
-    const prevStart = new Date(windowStart);
-    prevStart.setUTCDate(prevStart.getUTCDate() - diffDays);
-
-    const matchBase: Record<string, unknown> = {
-      status: { $ne: 'cancelled' },
-    };
-    if (resortId && mongoose.Types.ObjectId.isValid(resortId)) {
-      matchBase.resortId = new mongoose.Types.ObjectId(resortId);
-    }
-
-    const [currentAgg, previousAgg] = await Promise.all([
-      Booking.aggregate([
-        {
-          $match: {
-            ...matchBase,
-            createdAt: { $gte: windowStart, $lt: windowEndExclusive },
           },
         },
         {
@@ -971,6 +963,73 @@ router.get(
         totalRevenue: Math.round(stats.totalRevenue * 100) / 100,
       };
     });
+
+    res.json({
+      startDate: startStr,
+      endDate: endStr,
+      windowDays: diffDays,
+      roomTypes: performance,
+    });
+  })
+);
+
+router.get(
+  '/booking-pickup-pace',
+  asyncHandler(async (req, res) => {
+    const requestedResortId = req.query.resortId as string | undefined;
+    if (
+      req.user?.role !== 'admin' &&
+      requestedResortId &&
+      req.user?.assignedResortId &&
+      requestedResortId !== req.user.assignedResortId
+    ) {
+      throw new AppError(403, 'You can only view booking pickup pace for your assigned resort');
+    }
+    const resortId = getScopedResortId(req, requestedResortId);
+
+    const todayStr = new Date().toISOString().slice(0, 10);
+    const defaultStart = new Date();
+    defaultStart.setUTCDate(defaultStart.getUTCDate() - 29);
+    const startStr = (req.query.startDate as string | undefined) || defaultStart.toISOString().slice(0, 10);
+    const endStr = (req.query.endDate as string | undefined) || todayStr;
+
+    const windowStart = new Date(`${startStr}T00:00:00.000Z`);
+    const windowEndInclusive = new Date(`${endStr}T00:00:00.000Z`);
+    if (Number.isNaN(windowStart.getTime()) || Number.isNaN(windowEndInclusive.getTime())) {
+      throw new AppError(400, 'Invalid date format. Use YYYY-MM-DD.');
+    }
+    if (windowStart > windowEndInclusive) {
+      throw new AppError(400, 'startDate must be before or equal to endDate.');
+    }
+
+    const diffDays = Math.round((windowEndInclusive.getTime() - windowStart.getTime()) / 86400000) + 1;
+    if (diffDays > 366) {
+      throw new AppError(400, 'Date range cannot exceed 366 days.');
+    }
+
+    const windowEndExclusive = new Date(windowEndInclusive);
+    windowEndExclusive.setUTCDate(windowEndExclusive.getUTCDate() + 1);
+
+    const prevStart = new Date(windowStart);
+    prevStart.setUTCDate(prevStart.getUTCDate() - diffDays);
+
+    const matchBase: Record<string, unknown> = {
+      status: { $ne: 'cancelled' },
+    };
+    if (resortId && mongoose.Types.ObjectId.isValid(resortId)) {
+      matchBase.resortId = new mongoose.Types.ObjectId(resortId);
+    }
+
+    const [currentAgg, previousAgg] = await Promise.all([
+      Booking.aggregate([
+        {
+          $match: {
+            ...matchBase,
+            createdAt: { $gte: windowStart, $lt: windowEndExclusive },
+          },
+        },
+        {
+          $group: {
             _id: { $dateToString: { format: '%Y-%m-%d', date: '$createdAt', timezone: 'UTC' } },
             reservations: { $sum: 1 },
           },
@@ -1007,8 +1066,6 @@ router.get(
     res.json({
       startDate: startStr,
       endDate: endStr,
-      windowDays: diffDays,
-      roomTypes: performance,
       previousStartDate: prevStart.toISOString().slice(0, 10),
       previousEndDate: new Date(windowStart.getTime() - 86400000).toISOString().slice(0, 10),
       windowDays: diffDays,
@@ -1025,7 +1082,6 @@ router.get(
 
 router.get(
   '/lead-time-report',
-  '/cancellation-analytics',
   asyncHandler(async (req, res) => {
     const requestedResortId = req.query.resortId as string | undefined;
     if (
@@ -1035,7 +1091,6 @@ router.get(
       requestedResortId !== req.user.assignedResortId
     ) {
       throw new AppError(403, 'You can only view lead-time reports for your assigned resort');
-      throw new AppError(403, 'You can only view cancellation analytics for your assigned resort');
     }
     const resortId = getScopedResortId(req, requestedResortId);
 
@@ -1132,6 +1187,47 @@ router.get(
       totalBookings,
       averageLeadDays,
       segments,
+    });
+  })
+);
+
+router.get(
+  '/cancellation-analytics',
+  asyncHandler(async (req, res) => {
+    const requestedResortId = req.query.resortId as string | undefined;
+    if (
+      req.user?.role !== 'admin' &&
+      requestedResortId &&
+      req.user?.assignedResortId &&
+      requestedResortId !== req.user.assignedResortId
+    ) {
+      throw new AppError(403, 'You can only view cancellation analytics for your assigned resort');
+    }
+    const resortId = getScopedResortId(req, requestedResortId);
+
+    const todayStr = new Date().toISOString().slice(0, 10);
+    const defaultStart = new Date();
+    defaultStart.setUTCDate(defaultStart.getUTCDate() - 29);
+    const startStr = (req.query.startDate as string | undefined) || defaultStart.toISOString().slice(0, 10);
+    const endStr = (req.query.endDate as string | undefined) || todayStr;
+
+    const windowStart = new Date(`${startStr}T00:00:00.000Z`);
+    const windowEndInclusive = new Date(`${endStr}T00:00:00.000Z`);
+    if (Number.isNaN(windowStart.getTime()) || Number.isNaN(windowEndInclusive.getTime())) {
+      throw new AppError(400, 'Invalid date format. Use YYYY-MM-DD.');
+    }
+    if (windowStart > windowEndInclusive) {
+      throw new AppError(400, 'startDate must be before or equal to endDate.');
+    }
+
+    const diffDays = Math.round((windowEndInclusive.getTime() - windowStart.getTime()) / 86400000) + 1;
+    if (diffDays > 366) {
+      throw new AppError(400, 'Date range cannot exceed 366 days.');
+    }
+
+    const windowEndExclusive = new Date(windowEndInclusive);
+    windowEndExclusive.setUTCDate(windowEndExclusive.getUTCDate() + 1);
+
     const matchBase: Record<string, unknown> = {
       checkIn: { $gte: windowStart, $lt: windowEndExclusive },
     };
@@ -1229,4 +1325,1373 @@ router.get(
   })
 );
 
+router.get(
+  '/pricing-schedule',
+  asyncHandler(async (req, res) => {
+    const requestedResortId = req.query.resortId as string | undefined;
+    if (
+      req.user?.role !== 'admin' &&
+      requestedResortId &&
+      req.user?.assignedResortId &&
+      requestedResortId !== req.user.assignedResortId
+    ) {
+      throw new AppError(403, 'You can only view pricing schedules for your assigned resort');
+    }
+    const resortId = getScopedResortId(req, requestedResortId);
+    const filter: Record<string, unknown> = {};
+    if (resortId) filter.resortId = resortId;
+
+    const startStr = req.query.startDate as string | undefined;
+    const endStr = req.query.endDate as string | undefined;
+    if (startStr && endStr) {
+      const s = new Date(`${startStr}T00:00:00.000Z`);
+      const e = new Date(`${endStr}T00:00:00.000Z`);
+      if (Number.isNaN(s.getTime()) || Number.isNaN(e.getTime()) || s > e) {
+        throw new AppError(400, 'Invalid date range.');
+      }
+      filter.startDate = { $lte: e };
+      filter.endDate = { $gte: s };
+    }
+
+    const rules = await PricingRule.find(filter)
+      .populate('roomTypeId', 'name')
+      .sort({ startDate: 1 })
+      .lean();
+
+    const todayStart = new Date(`${new Date().toISOString().slice(0, 10)}T00:00:00.000Z`);
+    const statusFilter = (req.query.status as string | undefined) || 'all';
+    const roomTypeFilter = req.query.roomTypeId as string | undefined;
+
+    const mapped = rules
+      .map((r) => {
+        const s = new Date(r.startDate);
+        const e = new Date(r.endDate);
+        const rtId = r.roomTypeId
+          ? String((r.roomTypeId as { _id?: unknown })._id ?? r.roomTypeId)
+          : null;
+        const roomTypeName = r.roomTypeId
+          ? ((r.roomTypeId as { name?: string }).name || 'Category')
+          : 'All Categories';
+
+        let scheduleStatus: 'active' | 'upcoming' | 'paused' | 'expired';
+        if (!r.active) scheduleStatus = 'paused';
+        else if (e < todayStart) scheduleStatus = 'expired';
+        else if (s > todayStart) scheduleStatus = 'upcoming';
+        else scheduleStatus = 'active';
+
+        return {
+          id: r._id.toString(),
+          title: r.title,
+          roomTypeId: rtId,
+          roomTypeName,
+          startDate: s.toISOString().slice(0, 10),
+          endDate: e.toISOString().slice(0, 10),
+          multiplier: r.multiplier,
+          fixedAdjustment: r.fixedAdjustment,
+          active: r.active,
+          scheduleStatus,
+        };
+      })
+      .filter((r) => {
+        if (roomTypeFilter && r.roomTypeId && r.roomTypeId !== roomTypeFilter) return false;
+        if (statusFilter !== 'all' && r.scheduleStatus !== statusFilter) return false;
+        return true;
+      });
+
+    res.json({ rules: mapped });
+  })
+);
+
+router.get(
+  '/pricing-conflicts',
+  asyncHandler(async (req, res) => {
+    const requestedResortId = req.query.resortId as string | undefined;
+    if (
+      req.user?.role !== 'admin' &&
+      requestedResortId &&
+      req.user?.assignedResortId &&
+      requestedResortId !== req.user.assignedResortId
+    ) {
+      throw new AppError(403, 'You can only analyze pricing conflicts for your assigned resort');
+    }
+    const resortId = getScopedResortId(req, requestedResortId);
+    const filter: Record<string, unknown> = {};
+    if (resortId) filter.resortId = resortId;
+
+    const statusFilter = (req.query.status as string | undefined) || 'all';
+    const roomTypeFilter = req.query.roomTypeId as string | undefined;
+    const startStr = req.query.startDate as string | undefined;
+    const endStr = req.query.endDate as string | undefined;
+
+    if (startStr && endStr) {
+      const s = new Date(`${startStr}T00:00:00.000Z`);
+      const e = new Date(`${endStr}T00:00:00.000Z`);
+      if (Number.isNaN(s.getTime()) || Number.isNaN(e.getTime()) || s > e) {
+        throw new AppError(400, 'Invalid date range.');
+      }
+      filter.startDate = { $lte: e };
+      filter.endDate = { $gte: s };
+    }
+
+    const rules = await PricingRule.find(filter)
+      .populate('roomTypeId', 'name')
+      .sort({ startDate: 1 })
+      .lean();
+
+    const now = new Date();
+    const filteredRules = rules.filter((r) => {
+      if (roomTypeFilter && r.roomTypeId) {
+        const rtId = typeof r.roomTypeId === 'object' && '_id' in r.roomTypeId
+          ? String(r.roomTypeId._id)
+          : String(r.roomTypeId);
+        if (rtId !== roomTypeFilter) return false;
+      }
+      if (statusFilter === 'active') return r.active && new Date(r.endDate) >= now;
+      if (statusFilter === 'paused') return !r.active;
+      if (statusFilter === 'expired') return new Date(r.endDate) < now;
+      return true;
+    });
+
+    const conflicts: Array<{
+      ruleA: { id: string; title: string; scope: string; startDate: string; endDate: string; active: boolean; multiplier: number; fixedAdjustment: number };
+      ruleB: { id: string; title: string; scope: string; startDate: string; endDate: string; active: boolean; multiplier: number; fixedAdjustment: number };
+      severity: 'high' | 'medium' | 'low';
+      reason: string;
+      precedenceNote: string;
+    }> = [];
+
+    for (let i = 0; i < filteredRules.length; i++) {
+      for (let j = i + 1; j < filteredRules.length; j++) {
+        const a = filteredRules[i];
+        const b = filteredRules[j];
+        const aStart = new Date(a.startDate);
+        const aEnd = new Date(a.endDate);
+        const bStart = new Date(b.startDate);
+        const bEnd = new Date(b.endDate);
+
+        if (aStart > bEnd || bStart > aEnd) continue;
+
+        const aRt = a.roomTypeId ? String((a.roomTypeId as { _id?: unknown })._id ?? a.roomTypeId) : null;
+        const bRt = b.roomTypeId ? String((b.roomTypeId as { _id?: unknown })._id ?? b.roomTypeId) : null;
+        if (aRt && bRt && aRt !== bRt) continue;
+
+        const bothExpired = aEnd < now && bEnd < now;
+        const bothActive = a.active && b.active && !bothExpired;
+        const severity: 'high' | 'medium' | 'low' = bothActive
+          ? 'high'
+          : bothExpired
+          ? 'low'
+          : 'medium';
+
+        const overlapStart = new Date(Math.max(aStart.getTime(), bStart.getTime())).toISOString().slice(0, 10);
+        const overlapEnd = new Date(Math.min(aEnd.getTime(), bEnd.getTime())).toISOString().slice(0, 10);
+        const scopeDesc = !aRt || !bRt ? 'resort-wide vs. category scope' : 'same room category';
+
+        conflicts.push({
+          ruleA: {
+            id: a._id.toString(),
+            title: a.title,
+            scope: aRt ? ((a.roomTypeId as { name?: string })?.name || 'Category') : 'All Categories',
+            startDate: aStart.toISOString().slice(0, 10),
+            endDate: aEnd.toISOString().slice(0, 10),
+            active: a.active,
+            multiplier: a.multiplier,
+            fixedAdjustment: a.fixedAdjustment,
+          },
+          ruleB: {
+            id: b._id.toString(),
+            title: b.title,
+            scope: bRt ? ((b.roomTypeId as { name?: string })?.name || 'Category') : 'All Categories',
+            startDate: bStart.toISOString().slice(0, 10),
+            endDate: bEnd.toISOString().slice(0, 10),
+            active: b.active,
+            multiplier: b.multiplier,
+            fixedAdjustment: b.fixedAdjustment,
+          },
+          severity,
+          reason: `Overlapping dates (${overlapStart} to ${overlapEnd}) on ${scopeDesc}.`,
+          precedenceNote: 'Active rules matching the stay date and room type apply in rule order.',
+        });
+      }
+    }
+
+    res.json({
+      totalRulesAnalyzed: filteredRules.length,
+      conflicts,
+    });
+  })
+);
+
+const simulatePricingSchema = z.object({
+  roomTypeId: z.string().min(1),
+  checkIn: z.string().min(1),
+  checkOut: z.string().min(1),
+  proposedRule: z.object({
+    title: z.string().trim().min(1).max(100).default('Proposed Rule'),
+    startDate: z.string().min(1),
+    endDate: z.string().min(1),
+    multiplier: z.number().min(0.3).max(5.0),
+    fixedAdjustment: z.number().default(0),
+  }),
+});
+
+router.post(
+  '/pricing-simulate',
+  validateBody(simulatePricingSchema),
+  asyncHandler(async (req, res) => {
+    const roomType = await RoomType.findById(req.body.roomTypeId).lean();
+    if (!roomType) throw new AppError(404, 'Room category not found.');
+
+    if (
+      req.user?.role !== 'admin' &&
+      (!req.user?.assignedResortId || roomType.resortId.toString() !== req.user.assignedResortId)
+    ) {
+      throw new AppError(403, 'You can only simulate pricing for your assigned resort');
+    }
+
+    const checkIn = new Date(`${req.body.checkIn}T00:00:00.000Z`);
+    const checkOut = new Date(`${req.body.checkOut}T00:00:00.000Z`);
+    const propStart = new Date(`${req.body.proposedRule.startDate}T00:00:00.000Z`);
+    const propEnd = new Date(`${req.body.proposedRule.endDate}T00:00:00.000Z`);
+
+    if (
+      Number.isNaN(checkIn.getTime()) ||
+      Number.isNaN(checkOut.getTime()) ||
+      Number.isNaN(propStart.getTime()) ||
+      Number.isNaN(propEnd.getTime())
+    ) {
+      throw new AppError(400, 'Invalid date format. Use YYYY-MM-DD.');
+    }
+    if (checkIn >= checkOut) {
+      throw new AppError(400, 'checkOut must be after checkIn.');
+    }
+    if (propStart > propEnd) {
+      throw new AppError(400, 'Proposed rule startDate must be before or equal to endDate.');
+    }
+
+    const nights = Math.round((checkOut.getTime() - checkIn.getTime()) / 86400000);
+    if (nights > 60) {
+      throw new AppError(400, 'Simulation window cannot exceed 60 nights.');
+    }
+
+    const activeRules = await PricingRule.find({
+      resortId: roomType.resortId,
+      active: true,
+      $or: [{ roomTypeId: null }, { roomTypeId: roomType._id }],
+    }).lean();
+
+    const perNight: Array<{
+      date: string;
+      existingPrice: number;
+      proposedPrice: number;
+      difference: number;
+    }> = [];
+
+    let existingTotal = 0;
+    let proposedTotal = 0;
+
+    for (let i = 0; i < nights; i++) {
+      const night = new Date(checkIn);
+      night.setUTCDate(night.getUTCDate() + i);
+      const dateStr = night.toISOString().slice(0, 10);
+
+      let existingPrice = roomType.basePrice;
+      for (const r of activeRules) {
+        if (night >= new Date(r.startDate) && night <= new Date(r.endDate)) {
+          existingPrice = existingPrice * r.multiplier + r.fixedAdjustment;
+        }
+      }
+      existingPrice = Math.max(1, Math.round(existingPrice * 100) / 100);
+
+      let proposedPrice = existingPrice;
+      if (night >= propStart && night <= propEnd) {
+        proposedPrice = Math.max(
+          1,
+          Math.round((existingPrice * req.body.proposedRule.multiplier + req.body.proposedRule.fixedAdjustment) * 100) / 100
+        );
+      }
+
+      existingTotal += existingPrice;
+      proposedTotal += proposedPrice;
+
+      perNight.push({
+        date: dateStr,
+        existingPrice,
+        proposedPrice,
+        difference: Math.round((proposedPrice - existingPrice) * 100) / 100,
+      });
+    }
+
+    existingTotal = Math.round(existingTotal * 100) / 100;
+    proposedTotal = Math.round(proposedTotal * 100) / 100;
+    const difference = Math.round((proposedTotal - existingTotal) * 100) / 100;
+    const percentageDifference =
+      existingTotal > 0 ? Math.round((difference / existingTotal) * 1000) / 10 : 0;
+
+    res.json({
+      isSimulation: true,
+      roomTypeName: roomType.name,
+      nights,
+      existingTotal,
+      proposedTotal,
+      difference,
+      percentageDifference,
+      perNight,
+    });
+  })
+);
+
+router.get(
+  '/low-inventory',
+  asyncHandler(async (req, res) => {
+    const requestedResortId = req.query.resortId as string | undefined;
+    if (
+      req.user?.role !== 'admin' &&
+      requestedResortId &&
+      req.user?.assignedResortId &&
+      requestedResortId !== req.user.assignedResortId
+    ) {
+      throw new AppError(403, 'You can only view low-inventory alerts for your assigned resort');
+    }
+    const resortId = getScopedResortId(req, requestedResortId);
+    if (!resortId) {
+      return res.json({ startDate: '', endDate: '', threshold: 2, alerts: [] });
+    }
+
+    const threshold = Number(req.query.threshold ?? 2);
+    if (!Number.isInteger(threshold) || threshold < 0 || threshold > 100) {
+      throw new AppError(400, 'threshold must be an integer between 0 and 100');
+    }
+
+    const todayStr = new Date().toISOString().slice(0, 10);
+    const defaultEnd = new Date();
+    defaultEnd.setUTCDate(defaultEnd.getUTCDate() + 6);
+    const startStr = (req.query.startDate as string | undefined) || todayStr;
+    const endStr = (req.query.endDate as string | undefined) || defaultEnd.toISOString().slice(0, 10);
+
+    const windowStart = new Date(`${startStr}T00:00:00.000Z`);
+    const windowEndInclusive = new Date(`${endStr}T00:00:00.000Z`);
+    if (Number.isNaN(windowStart.getTime()) || Number.isNaN(windowEndInclusive.getTime())) {
+      throw new AppError(400, 'Invalid date format. Use YYYY-MM-DD.');
+    }
+    if (windowStart > windowEndInclusive) {
+      throw new AppError(400, 'startDate must be before or equal to endDate.');
+    }
+
+    const diffDays = Math.round((windowEndInclusive.getTime() - windowStart.getTime()) / 86400000) + 1;
+    if (diffDays > 31) {
+      throw new AppError(400, 'Date range cannot exceed 31 days.');
+    }
+
+    const windowEndExclusive = new Date(windowEndInclusive);
+    windowEndExclusive.setUTCDate(windowEndExclusive.getUTCDate() + 1);
+
+    const roomTypeFilter = req.query.roomTypeId as string | undefined;
+    const rtQuery: Record<string, unknown> = { resortId };
+    if (roomTypeFilter) rtQuery._id = roomTypeFilter;
+
+    const [roomTypes, rooms, bookings] = await Promise.all([
+      RoomType.find(rtQuery).select('name category').lean(),
+      Room.find({ resortId }).select('roomTypeId isActive housekeepingStatus').lean(),
+      Booking.find({
+        resortId,
+        status: { $in: ['pending', 'confirmed', 'checked_in'] },
+        checkIn: { $lt: windowEndExclusive },
+        checkOut: { $gt: windowStart },
+      })
+        .select('roomTypeId checkIn checkOut')
+        .lean(),
+    ]);
+
+    const alerts: Array<{
+      roomTypeId: string;
+      roomTypeName: string;
+      date: string;
+      totalRooms: number;
+      activeRooms: number;
+      sellableRooms: number;
+      bookedRooms: number;
+      blockedRooms: number;
+      availableRooms: number;
+      severity: 'critical' | 'low';
+    }> = [];
+
+    for (const rt of roomTypes) {
+      const rtId = rt._id.toString();
+      const rtRooms = rooms.filter((r) => r.roomTypeId.toString() === rtId);
+      const totalRooms = rtRooms.length;
+      const activeRooms = rtRooms.filter((r) => r.isActive !== false).length;
+      const blockedRooms = rtRooms.filter(
+        (r) => r.isActive === false || r.housekeepingStatus === 'maintenance'
+      ).length;
+      const sellableRooms = Math.max(0, totalRooms - blockedRooms);
+      const rtBookings = bookings.filter((b) => b.roomTypeId.toString() === rtId);
+
+      for (let i = 0; i < diffDays; i++) {
+        const dayStart = new Date(windowStart);
+        dayStart.setUTCDate(dayStart.getUTCDate() + i);
+        const dayEnd = new Date(dayStart);
+        dayEnd.setUTCDate(dayEnd.getUTCDate() + 1);
+
+        const bookedRooms = rtBookings.filter(
+          (b) => new Date(b.checkIn) < dayEnd && new Date(b.checkOut) > dayStart
+        ).length;
+        const availableRooms = Math.max(0, sellableRooms - bookedRooms);
+
+        if (availableRooms <= threshold) {
+          alerts.push({
+            roomTypeId: rtId,
+            roomTypeName: rt.name,
+            date: dayStart.toISOString().slice(0, 10),
+            totalRooms,
+            activeRooms,
+            sellableRooms,
+            bookedRooms,
+            blockedRooms,
+            availableRooms,
+            severity: availableRooms === 0 ? 'critical' : 'low',
+          });
+        }
+      }
+    }
+
+    res.json({
+      startDate: startStr,
+      endDate: endStr,
+      threshold,
+      alerts,
+    });
+  })
+);
+
+const bulkImportSchema = z.object({
+  resortId: z.string().min(1).optional(),
+  csvContent: z.string().min(1).max(1024 * 1024),
+  confirm: z.boolean().default(false),
+});
+
+router.post(
+  '/rooms/bulk-import',
+  validateBody(bulkImportSchema),
+  asyncHandler(async (req, res) => {
+    const isAdmin = req.user?.role === 'admin';
+    const assignedResortId = req.user?.assignedResortId;
+    if (!isAdmin && !assignedResortId) {
+      throw new AppError(403, 'No resort assigned to this manager account');
+    }
+    const targetResortId = isAdmin ? req.body.resortId : assignedResortId;
+    if (!targetResortId) {
+      throw new AppError(400, 'resortId is required');
+    }
+
+    const lines = req.body.csvContent
+      .split(/\r?\n/)
+      .map((l: string) => l.trim())
+      .filter(Boolean);
+
+    if (lines.length < 2) {
+      throw new AppError(400, 'CSV must include a header row and at least one data row.');
+    }
+    if (lines.length - 1 > 500) {
+      throw new AppError(400, 'Bulk import is limited to 500 rooms per upload.');
+    }
+
+    const [roomTypes, existingRooms] = await Promise.all([
+      RoomType.find({ resortId: targetResortId }).select('_id name').lean(),
+      Room.find({ resortId: targetResortId }).select('roomNumber').lean(),
+    ]);
+
+    const existingSet = new Set(existingRooms.map((r) => r.roomNumber.trim().toLowerCase()));
+    const seenInCsv = new Set<string>();
+
+    const parsedRows = lines.slice(1).map((line: string, idx: number) => {
+      const cols = line.split(',').map((c: string) => c.trim());
+      const roomNumber = cols[0] || '';
+      const floorRaw = cols[1] || '';
+      const roomTypeRef = cols[2] || '';
+      const floor = Number(floorRaw);
+
+      const errors: string[] = [];
+      if (!roomNumber || roomNumber.length > 20) {
+        errors.push('Room number must be 1–20 characters.');
+      } else {
+        const key = roomNumber.toLowerCase();
+        if (seenInCsv.has(key)) errors.push('Duplicate room number in CSV.');
+        else if (existingSet.has(key)) errors.push('Room number already exists in resort.');
+        seenInCsv.add(key);
+      }
+
+      if (!Number.isInteger(floor) || floor < 1 || floor > 50) {
+        errors.push('Floor must be an integer between 1 and 50.');
+      }
+
+      const matchedRt = roomTypes.find(
+        (rt) =>
+          rt._id.toString() === roomTypeRef ||
+          rt.name.trim().toLowerCase() === roomTypeRef.toLowerCase()
+      );
+      if (!matchedRt) {
+        errors.push(`Unknown room category "${roomTypeRef}" for this resort.`);
+      }
+
+      return {
+        rowNumber: idx + 2,
+        roomNumber,
+        floor: Number.isInteger(floor) ? floor : null,
+        roomTypeId: matchedRt?._id.toString() ?? null,
+        roomTypeName: matchedRt?.name ?? roomTypeRef,
+        valid: errors.length === 0,
+        error: errors.join(' '),
+      };
+    });
+
+    const validRows = parsedRows.filter((r: { valid: boolean }) => r.valid);
+    const invalidCount = parsedRows.length - validRows.length;
+
+    if (!req.body.confirm || invalidCount > 0) {
+      return res.json({
+        preview: true,
+        totalRows: parsedRows.length,
+        validCount: validRows.length,
+        invalidCount,
+        rows: parsedRows,
+      });
+    }
+
+    const docs = validRows.map((r: { roomTypeId: string | null; roomNumber: string; floor: number | null }) => ({
+      resortId: targetResortId,
+      roomTypeId: r.roomTypeId,
+      roomNumber: r.roomNumber,
+      floor: r.floor ?? 1,
+      housekeepingStatus: 'available',
+      isActive: true,
+    }));
+
+    const inserted = await Room.insertMany(docs);
+
+    await recordAudit({
+      req,
+      action: 'ROOMS_BULK_IMPORTED',
+      entityType: 'Room',
+      entityId: targetResortId,
+      details: `Bulk imported ${inserted.length} rooms`,
+    });
+
+    res.status(201).json({
+      preview: false,
+      importedCount: inserted.length,
+    });
+  })
+);
+
+router.get(
+  '/room-qr-labels',
+  asyncHandler(async (req, res) => {
+    const requestedResortId = req.query.resortId as string | undefined;
+    if (
+      req.user?.role !== 'admin' &&
+      requestedResortId &&
+      req.user?.assignedResortId &&
+      requestedResortId !== req.user.assignedResortId
+    ) {
+      throw new AppError(403, 'You can only view QR labels for your assigned resort');
+    }
+    const resortId = getScopedResortId(req, requestedResortId);
+    if (!resortId) {
+      return res.json({ labels: [] });
+    }
+
+    const rooms = await Room.find({ resortId, isActive: { $ne: false } })
+      .populate('roomTypeId', 'name')
+      .sort({ roomNumber: 1 })
+      .lean();
+
+    const labels = rooms.map((r) => {
+      const idStr = r._id.toString();
+      const rtName =
+        r.roomTypeId && typeof r.roomTypeId === 'object' && 'name' in r.roomTypeId
+          ? String((r.roomTypeId as { name: string }).name)
+          : 'Category';
+      return {
+        roomId: idStr,
+        lookupCode: `AUR-${idStr.slice(-8).toUpperCase()}`,
+        qrPayload: `aurelia:room:${idStr}`,
+        roomNumber: r.roomNumber,
+        floor: r.floor,
+        roomTypeName: rtName,
+      };
+    });
+
+    res.json({ labels });
+  })
+);
+
+const bulkEditSchema = z.object({
+  resortId: z.string().min(1).optional(),
+  roomIds: z.array(z.string().min(1)).min(1).max(200),
+  updates: z.object({
+    floor: z.number().int().min(1).max(50).optional(),
+    roomTypeId: z.string().min(1).optional(),
+    housekeepingStatus: z
+      .enum(['available', 'occupied', 'dirty', 'cleaning', 'maintenance'])
+      .optional(),
+    isActive: z.boolean().optional(),
+    notes: z.string().trim().max(300).optional(),
+  }),
+  confirm: z.boolean().default(false),
+});
+
+router.patch(
+  '/rooms/bulk-edit',
+  validateBody(bulkEditSchema),
+  asyncHandler(async (req, res) => {
+    const isAdmin = req.user?.role === 'admin';
+    const assignedResortId = req.user?.assignedResortId;
+    if (!isAdmin && !assignedResortId) {
+      throw new AppError(403, 'No resort assigned to this manager account');
+    }
+    const targetResortId = isAdmin ? req.body.resortId : assignedResortId;
+    if (!targetResortId) {
+      throw new AppError(400, 'resortId is required');
+    }
+
+    const { roomIds, updates, confirm } = req.body;
+    if (Object.keys(updates).length === 0) {
+      throw new AppError(400, 'At least one update field is required.');
+    }
+
+    if (updates.roomTypeId) {
+      const rt = await RoomType.findOne({ _id: updates.roomTypeId, resortId: targetResortId })
+        .select('_id active')
+        .lean();
+      if (!rt) throw new AppError(400, 'Selected room category does not belong to this resort.');
+      if (rt.active === false) {
+        throw new AppError(400, 'Cannot assign rooms to an inactive room category.');
+      }
+    }
+
+    const rooms = await Room.find({ _id: { $in: roomIds }, resortId: targetResortId }).lean();
+    if (rooms.length !== roomIds.length) {
+      throw new AppError(403, 'One or more selected rooms do not belong to your resort.');
+    }
+
+    const activeBookings = await Booking.find({
+      assignedRoomId: { $in: roomIds },
+      $or: [{ status: 'checked_in' }, { status: 'confirmed', checkOut: { $gte: new Date() } }],
+    })
+      .select('assignedRoomId bookingCode status')
+      .lean();
+
+    const bookingsByRoom = new Map<string, string[]>();
+    for (const b of activeBookings) {
+      const rid = String(b.assignedRoomId);
+      const list = bookingsByRoom.get(rid) ?? [];
+      list.push(b.bookingCode);
+      bookingsByRoom.set(rid, list);
+    }
+
+    const unsafeChange =
+      updates.roomTypeId !== undefined ||
+      updates.isActive === false ||
+      updates.housekeepingStatus === 'maintenance';
+
+    const items = rooms.map((room) => {
+      const rid = room._id.toString();
+      const affected = bookingsByRoom.get(rid) ?? [];
+      const blocked = unsafeChange && affected.length > 0;
+      return {
+        roomId: rid,
+        roomNumber: room.roomNumber,
+        canUpdate: !blocked,
+        affectedBookings: affected,
+        reason: blocked
+          ? `Conflicts with active/upcoming booking(s): ${affected.join(', ')}`
+          : undefined,
+      };
+    });
+
+    if (!confirm) {
+      return res.json({
+        preview: true,
+        totalSelected: items.length,
+        eligibleCount: items.filter((i) => i.canUpdate).length,
+        conflictCount: items.filter((i) => !i.canUpdate).length,
+        items,
+      });
+    }
+
+    const eligibleIds = items.filter((i) => i.canUpdate).map((i) => i.roomId);
+    if (eligibleIds.length > 0) {
+      await Room.updateMany({ _id: { $in: eligibleIds }, resortId: targetResortId }, { $set: updates });
+      await Promise.all(
+        eligibleIds.map((rid) =>
+          recordAudit({
+            req,
+            action: 'ROOM_BULK_UPDATED',
+            entityType: 'Room',
+            entityId: rid,
+            details: `Bulk updated fields: ${Object.keys(updates).join(', ')}`,
+          })
+        )
+      );
+    }
+
+    res.json({
+      preview: false,
+      updatedCount: eligibleIds.length,
+      failedCount: items.length - eligibleIds.length,
+      items,
+    });
+  })
+);
+
+router.get(
+  '/maintenance-calendar',
+  asyncHandler(async (req, res) => {
+    const isAdmin = req.user?.role === 'admin';
+    const assignedResortId = req.user?.assignedResortId;
+    if (!isAdmin && !assignedResortId) {
+      throw new AppError(403, 'No resort assigned to this manager account');
+    }
+    const resortId = isAdmin ? (req.query.resortId as string | undefined) : assignedResortId;
+    if (!resortId) {
+      return res.json({ startDate: '', endDate: '', maintenanceRooms: [], dailyCapacity: [] });
+    }
+
+    const todayStr = new Date().toISOString().slice(0, 10);
+    const defaultEnd = new Date();
+    defaultEnd.setUTCDate(defaultEnd.getUTCDate() + 13);
+    const startStr = (req.query.startDate as string | undefined) || todayStr;
+    const endStr = (req.query.endDate as string | undefined) || defaultEnd.toISOString().slice(0, 10);
+
+    const windowStart = new Date(`${startStr}T00:00:00.000Z`);
+    const windowEndInclusive = new Date(`${endStr}T00:00:00.000Z`);
+    if (Number.isNaN(windowStart.getTime()) || Number.isNaN(windowEndInclusive.getTime())) {
+      throw new AppError(400, 'Invalid date format. Use YYYY-MM-DD.');
+    }
+    if (windowStart > windowEndInclusive) {
+      throw new AppError(400, 'startDate must be before or equal to endDate.');
+    }
+    const diffDays = Math.round((windowEndInclusive.getTime() - windowStart.getTime()) / 86400000) + 1;
+    if (diffDays > 62) {
+      throw new AppError(400, 'Date range cannot exceed 62 days.');
+    }
+
+    const windowEndExclusive = new Date(windowEndInclusive);
+    windowEndExclusive.setUTCDate(windowEndExclusive.getUTCDate() + 1);
+
+    const roomTypeFilter = req.query.roomTypeId as string | undefined;
+    const roomQuery: Record<string, unknown> = { resortId };
+    if (roomTypeFilter) roomQuery.roomTypeId = roomTypeFilter;
+
+    const [rooms, bookings] = await Promise.all([
+      Room.find(roomQuery).populate('roomTypeId', 'name').sort({ roomNumber: 1 }).lean(),
+      Booking.find({
+        resortId,
+        status: { $in: ['pending', 'confirmed', 'checked_in'] },
+        checkIn: { $lt: windowEndExclusive },
+        checkOut: { $gt: windowStart },
+      })
+        .select('roomTypeId assignedRoomId checkIn checkOut bookingCode')
+        .lean(),
+    ]);
+
+    const maintenanceRooms = rooms
+      .filter((r) => r.housekeepingStatus === 'maintenance' || r.isActive === false)
+      .map((r) => {
+        const rid = r._id.toString();
+        const rtName =
+          r.roomTypeId && typeof r.roomTypeId === 'object' && 'name' in r.roomTypeId
+            ? String((r.roomTypeId as { name: string }).name)
+            : 'Category';
+        const overlappingBookings = bookings
+          .filter((b) => b.assignedRoomId && b.assignedRoomId.toString() === rid)
+          .map((b) => b.bookingCode);
+        return {
+          roomId: rid,
+          roomNumber: r.roomNumber,
+          floor: r.floor,
+          roomTypeName: rtName,
+          status: r.housekeepingStatus,
+          isActive: r.isActive !== false,
+          notes: r.notes || '',
+          hasBookingConflict: overlappingBookings.length > 0,
+          overlappingBookings,
+        };
+      });
+
+    const totalRooms = rooms.length;
+    const maintenanceBlockedRooms = maintenanceRooms.length;
+    const sellableRooms = Math.max(0, totalRooms - maintenanceBlockedRooms);
+
+    const dailyCapacity = [];
+    for (let i = 0; i < diffDays; i++) {
+      const dayStart = new Date(windowStart);
+      dayStart.setUTCDate(dayStart.getUTCDate() + i);
+      const dayEnd = new Date(dayStart);
+      dayEnd.setUTCDate(dayEnd.getUTCDate() + 1);
+
+      const bookedRooms = bookings.filter(
+        (b) => new Date(b.checkIn) < dayEnd && new Date(b.checkOut) > dayStart
+      ).length;
+      const availableRooms = Math.max(0, sellableRooms - bookedRooms);
+
+      dailyCapacity.push({
+        date: dayStart.toISOString().slice(0, 10),
+        totalRooms,
+        availableRooms,
+        bookedRooms,
+        maintenanceBlockedRooms,
+      });
+    }
+
+    res.json({
+      startDate: startStr,
+      endDate: endStr,
+      maintenanceRooms,
+      dailyCapacity,
+    });
+  })
+);
+
+const eventSchema = z.object({
+  resortId: z.string().min(1).optional(),
+  title: z.string().trim().min(2).max(100),
+  description: z.string().trim().max(500).optional(),
+  startDate: z.string().min(1),
+  endDate: z.string().min(1),
+});
+
+const updateEventSchema = z.object({
+  title: z.string().trim().min(2).max(100).optional(),
+  description: z.string().trim().max(500).optional(),
+  startDate: z.string().min(1).optional(),
+  endDate: z.string().min(1).optional(),
+});
+
+router.get(
+  '/events',
+  asyncHandler(async (req, res) => {
+    const requestedResortId = req.query.resortId as string | undefined;
+    if (
+      req.user?.role !== 'admin' &&
+      requestedResortId &&
+      req.user?.assignedResortId &&
+      requestedResortId !== req.user.assignedResortId
+    ) {
+      throw new AppError(403, 'You can only view events for your assigned resort');
+    }
+    const resortId = getScopedResortId(req, requestedResortId);
+
+    const filter: Record<string, unknown> = {};
+    if (resortId) filter.resortId = resortId;
+
+    const startStr = req.query.startDate as string | undefined;
+    const endStr = req.query.endDate as string | undefined;
+    if (startStr && endStr) {
+      const windowStart = new Date(`${startStr}T00:00:00.000Z`);
+      const windowEndInclusive = new Date(`${endStr}T00:00:00.000Z`);
+      if (Number.isNaN(windowStart.getTime()) || Number.isNaN(windowEndInclusive.getTime())) {
+        throw new AppError(400, 'Invalid date format. Use YYYY-MM-DD.');
+      }
+      if (windowStart > windowEndInclusive) {
+        throw new AppError(400, 'startDate must be before or equal to endDate.');
+      }
+      const windowEndExclusive = new Date(windowEndInclusive);
+      windowEndExclusive.setUTCDate(windowEndExclusive.getUTCDate() + 1);
+      filter.startDate = { $lt: windowEndExclusive };
+      filter.endDate = { $gte: windowStart };
+    }
+
+    const events = await ResortEvent.find(filter).sort({ startDate: 1 }).lean();
+    res.json({ events });
+  })
+);
+
+router.post(
+  '/events',
+  validateBody(eventSchema),
+  asyncHandler(async (req, res) => {
+    const isAdmin = req.user?.role === 'admin';
+    const assignedResortId = req.user?.assignedResortId;
+    if (!isAdmin) {
+      if (!assignedResortId) {
+        throw new AppError(403, 'No resort assigned to this manager account');
+      }
+      if (req.body.resortId && req.body.resortId !== assignedResortId) {
+        throw new AppError(403, 'You can only create events for your assigned resort');
+      }
+    }
+    const targetResortId = isAdmin ? req.body.resortId : assignedResortId;
+    if (!targetResortId) {
+      throw new AppError(400, 'resortId is required');
+    }
+
+    const start = new Date(`${req.body.startDate}T00:00:00.000Z`);
+    const end = new Date(`${req.body.endDate}T00:00:00.000Z`);
+    if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) {
+      throw new AppError(400, 'Invalid date format. Use YYYY-MM-DD.');
+    }
+    if (start > end) {
+      throw new AppError(400, 'startDate must be before or equal to endDate.');
+    }
+
+    const event = await ResortEvent.create({
+      resortId: targetResortId,
+      title: req.body.title,
+      description: req.body.description ?? '',
+      startDate: start,
+      endDate: end,
+      createdBy: req.user?.userId,
+    });
+
+    await recordAudit({
+      req,
+      action: 'RESORT_EVENT_CREATED',
+      entityType: 'ResortEvent',
+      entityId: event._id.toString(),
+      details: `${event.title} (${req.body.startDate} to ${req.body.endDate})`,
+    });
+
+    res.status(201).json({ event });
+  })
+);
+
+router.patch(
+  '/events/:id',
+  validateBody(updateEventSchema),
+  asyncHandler(async (req, res) => {
+    const existing = await ResortEvent.findById(req.params.id);
+    if (!existing) throw new AppError(404, 'Resort event not found.');
+
+    if (
+      req.user?.role !== 'admin' &&
+      (!req.user?.assignedResortId || existing.resortId.toString() !== req.user.assignedResortId)
+    ) {
+      throw new AppError(403, 'You can only edit events for your assigned resort');
+    }
+
+    const nextStart = req.body.startDate
+      ? new Date(`${req.body.startDate}T00:00:00.000Z`)
+      : existing.startDate;
+    const nextEnd = req.body.endDate
+      ? new Date(`${req.body.endDate}T00:00:00.000Z`)
+      : existing.endDate;
+    if (Number.isNaN(nextStart.getTime()) || Number.isNaN(nextEnd.getTime())) {
+      throw new AppError(400, 'Invalid date format. Use YYYY-MM-DD.');
+    }
+    if (nextStart > nextEnd) {
+      throw new AppError(400, 'startDate must be before or equal to endDate.');
+    }
+
+    if (req.body.title !== undefined) existing.title = req.body.title;
+    if (req.body.description !== undefined) existing.description = req.body.description;
+    existing.startDate = nextStart;
+    existing.endDate = nextEnd;
+    await existing.save();
+
+    await recordAudit({
+      req,
+      action: 'RESORT_EVENT_UPDATED',
+      entityType: 'ResortEvent',
+      entityId: existing._id.toString(),
+      details: `Updated ${existing.title}`,
+    });
+
+    res.json({ event: existing });
+  })
+);
+
+router.delete(
+  '/events/:id',
+  asyncHandler(async (req, res) => {
+    const existing = await ResortEvent.findById(req.params.id);
+    if (!existing) throw new AppError(404, 'Resort event not found.');
+
+    if (
+      req.user?.role !== 'admin' &&
+      (!req.user?.assignedResortId || existing.resortId.toString() !== req.user.assignedResortId)
+    ) {
+      throw new AppError(403, 'You can only delete events for your assigned resort');
+    }
+
+    await existing.deleteOne();
+
+    await recordAudit({
+      req,
+      action: 'RESORT_EVENT_DELETED',
+      entityType: 'ResortEvent',
+      entityId: req.params.id,
+      details: `Deleted ${existing.title}`,
+    });
+
+    res.json({ success: true });
+  })
+);
+
+const rateTemplateSchema = z.object({
+  resortId: z.string().min(1).optional(),
+  name: z.string().trim().min(2).max(100),
+  description: z.string().trim().max(500).optional(),
+  multiplier: z.number().min(0.3).max(5.0),
+  fixedAdjustment: z.number().default(0),
+  status: z.enum(['draft', 'active', 'inactive']).optional(),
+});
+
+const updateRateTemplateSchema = z.object({
+  name: z.string().trim().min(2).max(100).optional(),
+  description: z.string().trim().max(500).optional(),
+  multiplier: z.number().min(0.3).max(5.0).optional(),
+  fixedAdjustment: z.number().optional(),
+  status: z.enum(['draft', 'active', 'inactive']).optional(),
+});
+
+const applyTemplateSchema = z.object({
+  roomTypeIds: z.array(z.string().min(1)).default([]),
+  startDate: z.string().min(1),
+  endDate: z.string().min(1),
+  confirm: z.boolean().default(false),
+});
+
+router.get(
+  '/rate-templates',
+  asyncHandler(async (req, res) => {
+    const requestedResortId = req.query.resortId as string | undefined;
+    if (
+      req.user?.role !== 'admin' &&
+      requestedResortId &&
+      req.user?.assignedResortId &&
+      requestedResortId !== req.user.assignedResortId
+    ) {
+      throw new AppError(403, 'You can only view rate templates for your assigned resort');
+    }
+    const resortId = getScopedResortId(req, requestedResortId);
+    const templates = await RateTemplate.find(resortId ? { resortId } : {})
+      .sort({ updatedAt: -1 })
+      .lean();
+    res.json({ templates });
+  })
+);
+
+router.post(
+  '/rate-templates',
+  validateBody(rateTemplateSchema),
+  asyncHandler(async (req, res) => {
+    const isAdmin = req.user?.role === 'admin';
+    const assignedResortId = req.user?.assignedResortId;
+    if (!isAdmin) {
+      if (!assignedResortId) throw new AppError(403, 'No resort assigned to this manager account');
+      if (req.body.resortId && req.body.resortId !== assignedResortId) {
+        throw new AppError(403, 'You can only create rate templates for your assigned resort');
+      }
+    }
+    const targetResortId = isAdmin ? req.body.resortId : assignedResortId;
+    if (!targetResortId) throw new AppError(400, 'resortId is required');
+
+    const template = await RateTemplate.create({
+      resortId: targetResortId,
+      name: req.body.name,
+      description: req.body.description ?? '',
+      multiplier: req.body.multiplier,
+      fixedAdjustment: req.body.fixedAdjustment ?? 0,
+      status: req.body.status ?? 'draft',
+      createdBy: req.user?.userId,
+    });
+
+    await recordAudit({
+      req,
+      action: 'RATE_TEMPLATE_CREATED',
+      entityType: 'RateTemplate',
+      entityId: template._id.toString(),
+      details: `${template.name} (×${template.multiplier})`,
+    });
+
+    res.status(201).json({ template });
+  })
+);
+
+router.patch(
+  '/rate-templates/:id',
+  validateBody(updateRateTemplateSchema),
+  asyncHandler(async (req, res) => {
+    const existing = await RateTemplate.findById(req.params.id);
+    if (!existing) throw new AppError(404, 'Rate template not found.');
+
+    if (
+      req.user?.role !== 'admin' &&
+      (!req.user?.assignedResortId || existing.resortId.toString() !== req.user.assignedResortId)
+    ) {
+      throw new AppError(403, 'You can only edit rate templates for your assigned resort');
+    }
+
+    Object.assign(existing, req.body);
+    await existing.save();
+
+    await recordAudit({
+      req,
+      action: 'RATE_TEMPLATE_UPDATED',
+      entityType: 'RateTemplate',
+      entityId: existing._id.toString(),
+      details: `Updated ${existing.name}`,
+    });
+
+    res.json({ template: existing });
+  })
+);
+
+router.delete(
+  '/rate-templates/:id',
+  asyncHandler(async (req, res) => {
+    const existing = await RateTemplate.findById(req.params.id);
+    if (!existing) throw new AppError(404, 'Rate template not found.');
+
+    if (
+      req.user?.role !== 'admin' &&
+      (!req.user?.assignedResortId || existing.resortId.toString() !== req.user.assignedResortId)
+    ) {
+      throw new AppError(403, 'You can only delete rate templates for your assigned resort');
+    }
+
+    await existing.deleteOne();
+
+    await recordAudit({
+      req,
+      action: 'RATE_TEMPLATE_DELETED',
+      entityType: 'RateTemplate',
+      entityId: req.params.id,
+      details: `Deleted ${existing.name}`,
+    });
+
+    res.json({ success: true });
+  })
+);
+
+router.post(
+  '/rate-templates/:id/apply',
+  validateBody(applyTemplateSchema),
+  asyncHandler(async (req, res) => {
+    const template = await RateTemplate.findById(req.params.id).lean();
+    if (!template) throw new AppError(404, 'Rate template not found.');
+
+    if (
+      req.user?.role !== 'admin' &&
+      (!req.user?.assignedResortId || template.resortId.toString() !== req.user.assignedResortId)
+    ) {
+      throw new AppError(403, 'You can only apply rate templates for your assigned resort');
+    }
+
+    const start = new Date(`${req.body.startDate}T00:00:00.000Z`);
+    const end = new Date(`${req.body.endDate}T00:00:00.000Z`);
+    if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || start > end) {
+      throw new AppError(400, 'Invalid date range. startDate must be before or equal to endDate.');
+    }
+
+    const targets: Array<string | null> =
+      req.body.roomTypeIds.length > 0 ? req.body.roomTypeIds : [null];
+
+    const overlappingRules = await PricingRule.find({
+      resortId: template.resortId,
+      active: true,
+      startDate: { $lte: end },
+      endDate: { $gte: start },
+    })
+      .populate('roomTypeId', 'name')
+      .lean();
+
+    const conflicts = overlappingRules.filter((r) => {
+      const rRt = r.roomTypeId
+        ? String((r.roomTypeId as { _id?: unknown })._id ?? r.roomTypeId)
+        : null;
+      return targets.some((t) => t === null || rRt === null || t === rRt);
+    });
+
+    if (!req.body.confirm) {
+      return res.json({
+        preview: true,
+        templateName: template.name,
+        rulesToCreate: targets.map((rtId) => ({
+          resortId: template.resortId.toString(),
+          roomTypeId: rtId,
+          title: template.name,
+          startDate: req.body.startDate,
+          endDate: req.body.endDate,
+          multiplier: template.multiplier,
+          fixedAdjustment: template.fixedAdjustment,
+        })),
+        conflicts: conflicts.map((c) => ({
+          id: c._id.toString(),
+          title: c.title,
+          startDate: new Date(c.startDate).toISOString().slice(0, 10),
+          endDate: new Date(c.endDate).toISOString().slice(0, 10),
+          multiplier: c.multiplier,
+        })),
+      });
+    }
+
+    const createdRules = await PricingRule.insertMany(
+      targets.map((rtId) => ({
+        resortId: template.resortId,
+        roomTypeId: rtId,
+        title: template.name,
+        startDate: start,
+        endDate: end,
+        multiplier: template.multiplier,
+        fixedAdjustment: template.fixedAdjustment,
+        active: true,
+      }))
+    );
+
+    await recordAudit({
+      req,
+      action: 'RATE_TEMPLATE_APPLIED',
+      entityType: 'RateTemplate',
+      entityId: template._id.toString(),
+      details: `Applied ${template.name} (${createdRules.length} rule(s))`,
+    });
+
+    res.status(201).json({ preview: false, createdRules });
+  })
+);
+
+const thresholdSchema = z.object({
+  resortId: z.string().min(1).optional(),
+  warningThresholdPercent: z.number().min(1).max(100),
+  criticalThresholdPercent: z.number().min(1).max(100),
+  enabled: z.boolean().default(true),
+});
+
+router.get(
+  '/occupancy-alerts',
+  asyncHandler(async (req, res) => {
+    const requestedResortId = req.query.resortId as string | undefined;
+    if (
+      req.user?.role !== 'admin' &&
+      requestedResortId &&
+      req.user?.assignedResortId &&
+      requestedResortId !== req.user.assignedResortId
+    ) {
+      throw new AppError(403, 'You can only view occupancy alerts for your assigned resort');
+    }
+    const resortId = getScopedResortId(req, requestedResortId);
+    if (!resortId) {
+      return res.json({
+        threshold: { warningThresholdPercent: 80, criticalThresholdPercent: 95, enabled: true },
+        currentOccupancyPercent: 0,
+        alerts: [],
+      });
+    }
+
+    const todayStr = new Date().toISOString().slice(0, 10);
+    const dayStart = new Date(`${todayStr}T00:00:00.000Z`);
+    const dayEnd = new Date(dayStart);
+    dayEnd.setUTCDate(dayEnd.getUTCDate() + 1);
+
+    const [thresholdDoc, roomTypes, rooms, bookings] = await Promise.all([
+      OccupancyThreshold.findOne({ resortId }).lean(),
+      RoomType.find({ resortId }).select('name category').lean(),
+      Room.find({ resortId }).select('roomTypeId isActive housekeepingStatus').lean(),
+      Booking.find({
+        resortId,
+        status: { $in: ['pending', 'confirmed', 'checked_in'] },
+        checkIn: { $lt: dayEnd },
+        checkOut: { $gt: dayStart },
+      })
+        .select('roomTypeId')
+        .lean(),
+    ]);
+
+    const threshold = {
+      warningThresholdPercent: thresholdDoc?.warningThresholdPercent ?? 80,
+      criticalThresholdPercent: thresholdDoc?.criticalThresholdPercent ?? 95,
+      enabled: thresholdDoc?.enabled ?? true,
+    };
+
+    const sellableTotal = rooms.filter(
+      (r) => r.isActive !== false && r.housekeepingStatus !== 'maintenance'
+    ).length;
+    const currentOccupancyPercent =
+      sellableTotal > 0 ? Math.min(100, Math.round((bookings.length / sellableTotal) * 1000) / 10) : 0;
+
+    const alerts = roomTypes.map((rt) => {
+      const rtId = rt._id.toString();
+      const rtSellable = rooms.filter(
+        (r) =>
+          r.roomTypeId.toString() === rtId &&
+          r.isActive !== false &&
+          r.housekeepingStatus !== 'maintenance'
+      ).length;
+      const rtBooked = bookings.filter((b) => b.roomTypeId.toString() === rtId).length;
+      const occupancyPercent =
+        rtSellable > 0 ? Math.min(100, Math.round((rtBooked / rtSellable) * 1000) / 10) : 0;
+
+      let status: 'critical' | 'warning' | 'resolved' = 'resolved';
+      if (threshold.enabled && rtSellable > 0) {
+        if (occupancyPercent >= threshold.criticalThresholdPercent) status = 'critical';
+        else if (occupancyPercent >= threshold.warningThresholdPercent) status = 'warning';
+      }
+
+      return {
+        key: `${resortId}:${rtId}:${todayStr}`,
+        roomTypeId: rtId,
+        roomTypeName: rt.name,
+        date: todayStr,
+        sellableRooms: rtSellable,
+        bookedRooms: rtBooked,
+        occupancyPercent,
+        status,
+      };
+    });
+
+    res.json({
+      threshold,
+      currentOccupancyPercent,
+      alerts,
+    });
+  })
+);
+
+router.put(
+  '/occupancy-alerts/threshold',
+  validateBody(thresholdSchema),
+  asyncHandler(async (req, res) => {
+    const isAdmin = req.user?.role === 'admin';
+    const assignedResortId = req.user?.assignedResortId;
+    if (!isAdmin) {
+      if (!assignedResortId) throw new AppError(403, 'No resort assigned to this manager account');
+      if (req.body.resortId && req.body.resortId !== assignedResortId) {
+        throw new AppError(403, 'You can only update thresholds for your assigned resort');
+      }
+    }
+    const targetResortId = isAdmin ? req.body.resortId : assignedResortId;
+    if (!targetResortId) throw new AppError(400, 'resortId is required');
+
+    if (req.body.warningThresholdPercent > req.body.criticalThresholdPercent) {
+      throw new AppError(400, 'Warning threshold cannot exceed critical threshold.');
+    }
+
+    const threshold = await OccupancyThreshold.findOneAndUpdate(
+      { resortId: targetResortId },
+      {
+        resortId: targetResortId,
+        warningThresholdPercent: req.body.warningThresholdPercent,
+        criticalThresholdPercent: req.body.criticalThresholdPercent,
+        enabled: req.body.enabled,
+        updatedBy: req.user?.userId,
+      },
+      { upsert: true, new: true, runValidators: true }
+    );
+
+    await recordAudit({
+      req,
+      action: 'OCCUPANCY_THRESHOLD_UPDATED',
+      entityType: 'OccupancyThreshold',
+      entityId: threshold._id.toString(),
+      details: `Warning ${threshold.warningThresholdPercent}%, Critical ${threshold.criticalThresholdPercent}%`,
+    });
+
+    res.json({ threshold });
+  })
+);
+
 export default router;
+```
