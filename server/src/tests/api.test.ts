@@ -1103,6 +1103,164 @@ describe('Resort Booking Platform API', () => {
     );
   });
 
+  describe('Admin resort onboarding checklist', () => {
+    const makeManager = async () => {
+      const { User } = await import('../models/User.js');
+      return User.create({
+        fullName: 'Checklist Resort Manager',
+        email: `checklist-manager-${Date.now()}-${Math.random()}@example.com`,
+        passwordHash: 'test-only-hash',
+        role: 'manager',
+        isActive: true,
+        assignedResortId: null,
+      });
+    };
+
+    const makeDraft = async () => {
+      const response = await request(app)
+        .post('/api/admin/resort-onboarding/drafts')
+        .set('Authorization', `Bearer ${adminToken}`);
+      expect(response.status).toBe(201);
+      return response.body as { draft: { resortId: string }; checklist: Array<{ id: string; status: string }> };
+    };
+
+    const fillDraft = async (resortId: string, managerId: string) => request(app)
+      .patch(`/api/admin/resort-onboarding/drafts/${resortId}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        profile: { name: 'Evidence Cove Resort', tagline: 'Quiet island stays', description: 'A considered coastal retreat with private villas and island dining.' },
+        contact: { email: 'hello@evidencecove.example', phone: '+1 555 010 2222' },
+        location: { city: 'Blue Bay', country: 'Fiji' },
+        amenities: ['Private beach', 'Spa'],
+        images: { heroImage: 'https://example.com/hero.jpg', gallery: ['https://example.com/room.jpg'] },
+        managerId,
+        operations: { checkInTime: '15:00', checkOutTime: '11:00' },
+      });
+
+    const uploadEvidence = async (resortId: string, step: string) => {
+      const pdfBytes = Buffer.from('%PDF-1.4\nverified attachment');
+      return request(app)
+        .post(`/api/admin/resort-onboarding/drafts/${resortId}/evidence/${step}`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({
+          mimeType: 'application/pdf',
+          originalName: `${step}-evidence.pdf`,
+          dataBase64: `data:application/pdf;base64,${pdfBytes.toString('base64')}`,
+        });
+    };
+
+    const cleanupDraft = async (resortId: string, managerId?: string) => {
+      const { ResortOnboardingDraft } = await import('../models/ResortOnboardingDraft.js');
+      const fs = await import('fs/promises');
+      const path = await import('path');
+      const { privateOnboardingRoot } = await import('../services/resortOnboarding.js');
+      await Promise.all([
+        ResortOnboardingDraft.deleteOne({ resortId }),
+        Resort.deleteOne({ _id: resortId }),
+        managerId ? (await import('../models/User.js')).User.deleteOne({ _id: managerId }) : Promise.resolve(),
+        fs.rm(path.resolve(privateOnboardingRoot, resortId), { recursive: true, force: true }),
+      ]);
+    };
+
+    it('creates and persists a draft checklist and audits its creation', async () => {
+      const { AuditLog } = await import('../models/AuditLog.js');
+      const draft = await makeDraft();
+      try {
+        expect(draft.checklist).toHaveLength(7);
+        expect(draft.checklist.every((step) => step.status === 'pending')).toBe(true);
+        const resumed = await request(app)
+          .get(`/api/admin/resort-onboarding/drafts/${draft.draft.resortId}`)
+          .set('Authorization', `Bearer ${adminToken}`);
+        expect(resumed.status).toBe(200);
+        expect(resumed.body.draft.resortId).toBe(draft.draft.resortId);
+        expect(await AuditLog.findOne({ action: 'RESORT_ONBOARDING_DRAFT_CREATED', entityId: draft.draft.resortId })).toBeTruthy();
+      } finally {
+        await cleanupDraft(draft.draft.resortId);
+      }
+    });
+
+    it('rejects text-only evidence, validates uploaded evidence, and audits completed steps', async () => {
+      const { AuditLog } = await import('../models/AuditLog.js');
+      const manager = await makeManager();
+      const draft = await makeDraft();
+      try {
+        const save = await fillDraft(draft.draft.resortId, manager._id.toString());
+        expect(save.status).toBe(200);
+
+        const arbitraryText = await request(app)
+          .post(`/api/admin/resort-onboarding/drafts/${draft.draft.resortId}/evidence/contact`)
+          .set('Authorization', `Bearer ${adminToken}`)
+          .send({ mimeType: 'text/plain', originalName: 'proof.txt', dataBase64: Buffer.from('verified').toString('base64') });
+        expect(arbitraryText.status).toBe(400);
+
+        for (const step of ['contact', 'location', 'manager']) {
+          const evidence = await uploadEvidence(draft.draft.resortId, step);
+          expect(evidence.status).toBe(200);
+        }
+
+        const resumed = await request(app)
+          .get(`/api/admin/resort-onboarding/drafts/${draft.draft.resortId}`)
+          .set('Authorization', `Bearer ${adminToken}`);
+        expect(resumed.body.checklist.every((step: { status: string }) => step.status === 'complete')).toBe(true);
+        expect(await AuditLog.findOne({ action: 'RESORT_ONBOARDING_STEP_COMPLETED', entityId: draft.draft.resortId })).toBeTruthy();
+      } finally {
+        await cleanupDraft(draft.draft.resortId, manager._id.toString());
+      }
+    });
+
+    it('rejects incomplete publication, audits the validation failure, and creates no resort', async () => {
+      const { AuditLog } = await import('../models/AuditLog.js');
+      const draft = await makeDraft();
+      try {
+        const response = await request(app)
+          .post(`/api/admin/resort-onboarding/drafts/${draft.draft.resortId}/publish`)
+          .set('Authorization', `Bearer ${adminToken}`);
+        expect(response.status).toBe(422);
+        expect(await Resort.findById(draft.draft.resortId)).toBeNull();
+        expect(await AuditLog.findOne({ action: 'RESORT_ONBOARDING_PUBLISH_VALIDATION_FAILED', entityId: draft.draft.resortId })).toBeTruthy();
+      } finally {
+        await cleanupDraft(draft.draft.resortId);
+      }
+    });
+
+    it('publishes a validated resort once, assigns its manager, and records the publication audit event', async () => {
+      const { AuditLog } = await import('../models/AuditLog.js');
+      const manager = await makeManager();
+      const draft = await makeDraft();
+      try {
+        expect((await fillDraft(draft.draft.resortId, manager._id.toString())).status).toBe(200);
+        for (const step of ['contact', 'location', 'manager']) expect((await uploadEvidence(draft.draft.resortId, step)).status).toBe(200);
+
+        const published = await request(app)
+          .post(`/api/admin/resort-onboarding/drafts/${draft.draft.resortId}/publish`)
+          .set('Authorization', `Bearer ${adminToken}`);
+        expect(published.status).toBe(201);
+        expect(published.body.resort._id).toBe(draft.draft.resortId);
+        expect(published.body.resort.status).toBe('active');
+        expect(published.body.resort.contactEmail).toBe('hello@evidencecove.example');
+        const assignedManager = await (await import('../models/User.js')).User.findById(manager._id);
+        expect(assignedManager?.assignedResortId?.toString()).toBe(draft.draft.resortId);
+        expect(await AuditLog.findOne({ action: 'RESORT_ONBOARDING_PUBLISHED', entityId: draft.draft.resortId })).toBeTruthy();
+      } finally {
+        await cleanupDraft(draft.draft.resortId, manager._id.toString());
+      }
+    });
+
+    it('restricts drafts and publication to platform administrators', async () => {
+      const draft = await makeDraft();
+      try {
+        const managerRead = await request(app)
+          .get(`/api/admin/resort-onboarding/drafts/${draft.draft.resortId}`)
+          .set('Authorization', `Bearer ${managerToken}`);
+        expect(managerRead.status).toBe(403);
+        const unauthenticated = await request(app).post(`/api/admin/resort-onboarding/drafts/${draft.draft.resortId}/publish`);
+        expect(unauthenticated.status).toBe(401);
+      } finally {
+        await cleanupDraft(draft.draft.resortId);
+      }
+    });
+  });
+
   it('creates a room category and enforces validation, duplicates, auth, and resort ownership', async () => {
     const analyticsRes = await request(app)
       .get('/api/manager/analytics')
