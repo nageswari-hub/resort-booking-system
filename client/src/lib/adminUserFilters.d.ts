@@ -10,3 +10,4 @@ export function filterAdminUsers<T extends {
   users: T[],
   filters?: { search?: string; role?: UserRole | 'all'; status?: 'all' | 'active' | 'suspended' }
 ): T[];
+export function sortAdminUsers<T extends { fullName: string }>(users: T[], direction?: 'asc' | 'desc'): T[];

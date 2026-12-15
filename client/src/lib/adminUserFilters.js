@@ -14,3 +14,10 @@ export function filterAdminUsers(users, { search = '', role = 'all', status = 'a
     return matchesSearch && matchesRole && matchesStatus;
   });
 }
+
+export function sortAdminUsers(users, direction = 'asc') {
+  const multiplier = direction === 'desc' ? -1 : 1;
+  return [...users].sort(
+    (left, right) => multiplier * left.fullName.localeCompare(right.fullName, undefined, { sensitivity: 'base' })
+  );
+}

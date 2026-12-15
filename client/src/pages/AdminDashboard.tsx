@@ -21,6 +21,7 @@ import { apiRequest } from '../lib/api';
 import { filterResortsByName } from '../lib/resortSearch.js';
 import { copyTextToClipboard } from '../lib/clipboard.js';
 import { getAdminOverviewStats, getAdminSection } from '../lib/adminOverview.js';
+import { sortAdminUsers } from '../lib/adminUserFilters.js';
 import { formatCurrencyExact, formatDateShort } from '../lib/format';
 import { AuditLogItem, Resort, UserRole } from '../types';
 
@@ -67,6 +68,7 @@ export function AdminDashboard() {
   const [userIdCopyFeedback, setUserIdCopyFeedback] = useState<{ userId: string; message: string; error: boolean } | null>(null);
   const [overviewError, setOverviewError] = useState('');
   const [resortSearch, setResortSearch] = useState('');
+  const [userNameSort, setUserNameSort] = useState<'asc' | 'desc'>('asc');
 
   const [auditCopyFeedback, setAuditCopyFeedback] = useState<{
     eventId: string;
@@ -201,6 +203,7 @@ export function AdminDashboard() {
     : [];
 
   const overviewStats = data ? getAdminOverviewStats(data) : null;
+  const sortedUsers = data ? sortAdminUsers(data.users, userNameSort) : [];
   const sectionDetails: Record<string, { title: string; subtitle: string }> = {
     overview: { title: 'Platform overview', subtitle: 'A live snapshot of users, resort approvals, bookings, and platform activity.' },
     users: { title: 'User management', subtitle: 'Manage platform access, roles, and resort assignments.' },
@@ -443,7 +446,22 @@ export function AdminDashboard() {
             )}
 
             {tab === 'users' && (
-              <div className="mt-6 overflow-x-auto rounded-3xl border border-stone-200 bg-white shadow-xs">
+              <div className="mt-6 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-stone-200 bg-white px-4 py-3">
+                  <label htmlFor="admin-user-name-sort" className="text-sm font-semibold text-[#0F2926]">Sort users by name</label>
+                  <select
+                    id="admin-user-name-sort"
+                    aria-label="Sort users by name"
+                    value={userNameSort}
+                    onChange={(event) => setUserNameSort(event.target.value as 'asc' | 'desc')}
+                    className="rounded-xl border border-stone-300 bg-white px-3 py-2 text-sm"
+                  >
+                    <option value="asc">Name A–Z</option>
+                    <option value="desc">Name Z–A</option>
+                  </select>
+                  <span className="text-xs text-stone-500" aria-live="polite">Current order: {userNameSort === 'asc' ? 'A–Z' : 'Z–A'}</span>
+                </div>
+                <div className="overflow-x-auto rounded-3xl border border-stone-200 bg-white shadow-xs">
                 <table className="w-full text-left text-sm">
                   <thead className="border-b border-stone-200 bg-[#FAF8F5] text-xs uppercase tracking-wider text-stone-500">
                     <tr>
@@ -454,7 +472,7 @@ export function AdminDashboard() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-stone-100">
-                    {data.users.map((u) => (
+                    {sortedUsers.map((u) => (
                       <tr key={u._id}>
                         <td className="px-5 py-3.5 font-semibold text-[#0F2926]">
                           <div>{u.fullName}</div>
@@ -522,6 +540,7 @@ export function AdminDashboard() {
                     ))}
                   </tbody>
                 </table>
+                </div>
               </div>
             )}
 
