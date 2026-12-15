@@ -11,3 +11,91 @@
     font-family: 'Playfair Display', Georgia, serif;
   }
 }
+
+.print-itinerary {
+  display: none;
+}
+
+@media print {
+  @page {
+    margin: 18mm;
+  }
+
+  body.printing-itinerary {
+    background: #fff !important;
+  }
+
+  body.printing-itinerary > #root {
+    display: none !important;
+  }
+
+  body.printing-itinerary > .print-itinerary {
+    display: block !important;
+    color: #14221f;
+    font-family: Arial, sans-serif;
+    font-size: 12pt;
+  }
+
+  .print-itinerary h1 {
+    margin: 0 0 8mm;
+    font-size: 24pt;
+  }
+
+  .print-itinerary h2 {
+    margin: 8mm 0 3mm;
+    font-size: 14pt;
+  }
+
+  .print-itinerary p {
+    margin: 2mm 0;
+  }
+
+  .print-itinerary .itinerary-brand {
+    color: #9e7840;
+    font-size: 10pt;
+    font-weight: 700;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+  }
+
+  .print-itinerary .itinerary-booking-code {
+    margin-bottom: 8mm;
+  }
+
+  .print-itinerary .itinerary-details {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 5mm;
+    margin: 6mm 0;
+  }
+
+  .print-itinerary .itinerary-details > div {
+    border-bottom: 1px solid #d6d3d1;
+    padding-bottom: 2mm;
+  }
+
+  .print-itinerary dt {
+    color: #57534e;
+    font-size: 9pt;
+    font-weight: 700;
+    text-transform: uppercase;
+  }
+
+  .print-itinerary dd {
+    margin: 1mm 0 0;
+  }
+
+  .print-itinerary .itinerary-addons {
+    margin: 0;
+    padding-left: 6mm;
+  }
+
+  .print-itinerary .itinerary-total {
+    display: flex;
+    justify-content: space-between;
+    margin-top: 12mm;
+    border-top: 2px solid #14221f;
+    padding-top: 4mm;
+    font-size: 14pt;
+  }
+}
