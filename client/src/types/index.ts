@@ -112,6 +112,8 @@ export interface Booking {
 }
 
 export interface RoomUnit {
+  cleaningChecklist?: string[];
+  assignedTo?: string | null;
   _id: string;
   isActive?: boolean;
   resortId: string | { _id: string; name: string };
@@ -123,6 +125,7 @@ export interface RoomUnit {
 }
 
 export interface ServiceRequestItem {
+  activity?: Array<{ createdAt: string; actor: string | null; description: string }>;
   _id: string;
   resortId?: { _id: string; name: string };
   bookingId?: { _id: string; bookingCode: string };
