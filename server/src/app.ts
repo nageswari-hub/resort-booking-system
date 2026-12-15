@@ -9,6 +9,7 @@ import authRoutes from './routes/auth.js';
 import resortRoutes from './routes/resorts.js';
 import bookingRoutes from './routes/bookings.js';
 import guestServiceRoutes from './routes/guestServices.js';
+import guestRoutes from './routes/guest.js';
 import staffRoutes from './routes/staff.js';
 import managerRoutes from './routes/manager.js';
 import adminRoutes from './routes/admin.js';
@@ -31,6 +32,7 @@ export function createApp() {
   app.use('/api/resorts', resortRoutes);
   app.use('/api/bookings', bookingRoutes);
   app.use('/api/guest-services', guestServiceRoutes);
+  app.use('/api/guest', guestRoutes);
   app.use('/api/staff', staffRoutes);
   app.use('/api/manager', managerRoutes);
   app.use('/api/admin', adminRoutes);

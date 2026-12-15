@@ -5,6 +5,7 @@ import {
   CalendarCheck,
   ConciergeBell,
   CreditCard,
+  Heart,
   Plus,
   Printer,
   Sparkles,
@@ -16,7 +17,7 @@ import { StatusBadge } from '../components/StatusBadge';
 import { useAuth } from '../context/AuthContext';
 import { apiRequest } from '../lib/api';
 import { formatCurrencyExact, formatDateShort } from '../lib/format';
-import { Booking, ServiceRequestItem } from '../types';
+import { Booking, Resort, ServiceRequestItem } from '../types';
 
 const SERVICE_REQUEST_STEPS = [
   { status: 'open', label: 'Open' },
@@ -28,6 +29,9 @@ export function GuestDashboard() {
   const { user, updateProfile } = useAuth();
   const [bookings, setBookings] = useState<Booking[]>([]);
   const [requests, setRequests] = useState<ServiceRequestItem[]>([]);
+  const [favoriteResorts, setFavoriteResorts] = useState<Resort[]>([]);
+  const [removingFavoriteId, setRemovingFavoriteId] = useState<string | null>(null);
+  const [favoriteError, setFavoriteError] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [printingBookingId, setPrintingBookingId] = useState<string | null>(null);
@@ -54,13 +58,29 @@ export function GuestDashboard() {
 
   const loadData = async () => {
     setLoading(true);
+    setFavoriteError('');
     try {
-      const [bRes, rRes] = await Promise.all([
+      const favoriteRequest =
+        user?.role === 'guest'
+          ? apiRequest<{ favorites: Resort[] }>('/guest/favorites').catch((err) => {
+              setFavoriteError(
+                err instanceof Error ? err.message : 'Could not load favorite resorts.'
+              );
+              return null;
+            })
+          : Promise.resolve(null);
+      const [bRes, rRes, favoriteRes] = await Promise.all([
         apiRequest<{ bookings: Booking[] }>('/bookings/my'),
         apiRequest<{ requests: ServiceRequestItem[] }>('/guest-services'),
+        favoriteRequest,
       ]);
       setBookings(bRes.bookings);
       setRequests(rRes.requests);
+      if (favoriteRes) {
+        setFavoriteResorts(favoriteRes.favorites);
+      } else if (user?.role !== 'guest') {
+        setFavoriteResorts([]);
+      }
       setSpecialRequestDrafts(
         Object.fromEntries(
           bRes.bookings.map((booking) => [booking._id, booking.specialRequests || ''])
@@ -160,6 +180,21 @@ export function GuestDashboard() {
     document.body.classList.add('printing-itinerary');
     setPrintingBookingId(bookingId);
     window.requestAnimationFrame(() => window.print());
+  };
+
+  const handleRemoveFavorite = async (resortId: string) => {
+    setRemovingFavoriteId(resortId);
+    setFavoriteError('');
+    try {
+      const result = await apiRequest<{ favorites: Resort[] }>(`/guest/favorites/${resortId}`, {
+        method: 'DELETE',
+      });
+      setFavoriteResorts(result.favorites);
+    } catch (err) {
+      setFavoriteError(err instanceof Error ? err.message : 'Could not remove favorite resort.');
+    } finally {
+      setRemovingFavoriteId(null);
+    }
   };
 
   const handleCancelBooking = async (bookingId: string) => {
@@ -381,6 +416,77 @@ export function GuestDashboard() {
         <div className="mt-6 rounded-2xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-700">
           {error}
         </div>
+      )}
+
+      {user?.role === 'guest' && (
+        <section className="mt-8" aria-labelledby="guest-favorite-resorts-heading">
+          <div className="mb-4 flex items-center gap-2">
+            <Heart className="h-5 w-5 text-[#9E7840]" />
+            <h2
+              id="guest-favorite-resorts-heading"
+              className="font-serif-display text-2xl font-bold text-[#0F2926]"
+            >
+              Favorite Resorts
+            </h2>
+          </div>
+          {loading ? (
+            <div className="h-32 animate-pulse rounded-2xl bg-stone-200/70" />
+          ) : (
+            <>
+              {favoriteError && (
+                <p
+                  role="alert"
+                  className="mb-4 rounded-2xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-700"
+                >
+                  Could not load or update your favorite resorts: {favoriteError}
+                </p>
+              )}
+              {favoriteResorts.length === 0 ? (
+                favoriteError ? null : (
+                  <div className="rounded-3xl border border-stone-200 bg-white p-8 text-center">
+                    <p className="text-sm text-stone-600">You haven&apos;t saved any resorts yet.</p>
+                    <Link
+                      to="/"
+                      className="mt-3 inline-block text-sm font-semibold text-[#0F2926] underline"
+                    >
+                      Explore resorts
+                    </Link>
+                  </div>
+                )
+              ) : (
+                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                  {favoriteResorts.map((resort) => (
+                    <article
+                      key={resort._id}
+                      className="overflow-hidden rounded-2xl border border-stone-200 bg-white shadow-xs"
+                    >
+                      <Link to={`/resorts/${resort.slug}`} className="block">
+                        <img src={resort.heroImage} alt="" className="h-36 w-full object-cover" />
+                        <div className="p-4">
+                          <h3 className="font-semibold text-[#0F2926]">{resort.name}</h3>
+                          <p className="mt-1 text-xs text-stone-600">
+                            {resort.location}, {resort.country}
+                          </p>
+                        </div>
+                      </Link>
+                      <div className="px-4 pb-4">
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveFavorite(resort._id)}
+                          disabled={removingFavoriteId !== null}
+                          aria-label={`Remove ${resort.name} from favorites`}
+                          className="rounded-full border border-stone-300 px-3 py-1.5 text-xs font-semibold text-stone-700 hover:bg-stone-100 disabled:opacity-50"
+                        >
+                          {removingFavoriteId === resort._id ? 'Removing...' : 'Remove favorite'}
+                        </button>
+                      </div>
+                    </article>
+                  ))}
+                </div>
+              )}
+            </>
+          )}
+        </section>
       )}
 
       <div className="mt-8 grid gap-8 lg:grid-cols-12">

@@ -70,6 +70,79 @@ describe('Resort Booking Platform API', () => {
     expect(adm.body.resorts.length).toBeGreaterThanOrEqual(3);
   });
 
+  it('lets guests manage only their own active resort favorites', async () => {
+    const firstResort = await Resort.findOne({ status: 'active' }).lean();
+    if (!firstResort) throw new Error('Expected an active resort for favorites tests.');
+    const secondResort = await Resort.findOne({
+      status: 'active',
+      _id: { $ne: firstResort._id },
+    }).lean();
+    if (!secondResort) throw new Error('Expected two active resorts for favorites tests.');
+
+    const firstGuest = await request(app).post('/api/auth/register').send({
+      fullName: 'Favorite Guest One',
+      email: 'favorite-one@example.com',
+      password: 'Password123!',
+    });
+    const secondGuest = await request(app).post('/api/auth/register').send({
+      fullName: 'Favorite Guest Two',
+      email: 'favorite-two@example.com',
+      password: 'Password123!',
+    });
+    const firstToken = firstGuest.body.token as string;
+    const secondToken = secondGuest.body.token as string;
+
+    const initial = await request(app)
+      .get('/api/guest/favorites')
+      .set('Authorization', `Bearer ${firstToken}`);
+    expect(initial.status).toBe(200);
+    expect(initial.body.favorites).toEqual([]);
+
+    const saved = await request(app)
+      .put(`/api/guest/favorites/${firstResort._id}`)
+      .set('Authorization', `Bearer ${firstToken}`);
+    expect(saved.status).toBe(200);
+    expect(saved.body.favorites.map((resort: { _id: string }) => resort._id)).toContain(
+      firstResort._id.toString()
+    );
+
+    const duplicateSave = await request(app)
+      .put(`/api/guest/favorites/${firstResort._id}`)
+      .set('Authorization', `Bearer ${firstToken}`);
+    expect(duplicateSave.status).toBe(200);
+    expect(duplicateSave.body.favorites).toHaveLength(1);
+
+    const otherGuestFavorites = await request(app)
+      .get('/api/guest/favorites')
+      .set('Authorization', `Bearer ${secondToken}`);
+    expect(otherGuestFavorites.status).toBe(200);
+    expect(otherGuestFavorites.body.favorites).toEqual([]);
+
+    const invalidId = await request(app)
+      .put('/api/guest/favorites/not-an-object-id')
+      .set('Authorization', `Bearer ${firstToken}`);
+    expect(invalidId.status).toBe(400);
+
+    const missingResort = await request(app)
+      .put('/api/guest/favorites/507f1f77bcf86cd799439011')
+      .set('Authorization', `Bearer ${firstToken}`);
+    expect(missingResort.status).toBe(404);
+
+    const forbidden = await request(app)
+      .get('/api/guest/favorites')
+      .set('Authorization', `Bearer ${staffToken}`);
+    expect(forbidden.status).toBe(403);
+
+    const unauthenticated = await request(app).get('/api/guest/favorites');
+    expect(unauthenticated.status).toBe(401);
+
+    const removed = await request(app)
+      .delete(`/api/guest/favorites/${firstResort._id}`)
+      .set('Authorization', `Bearer ${firstToken}`);
+    expect(removed.status).toBe(200);
+    expect(removed.body.favorites).toEqual([]);
+  });
+
   it('returns service request tracking fields only to the owning guest', async () => {
     const guestRequests = await request(app)
       .get('/api/guest-services')
