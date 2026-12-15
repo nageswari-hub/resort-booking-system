@@ -64,6 +64,7 @@ export function AdminDashboard() {
   const [data, setData] = useState<AdminOverviewResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [copyFeedback, setCopyFeedback] = useState<{ bookingId: string; message: string; error: boolean } | null>(null);
+  const [userIdCopyFeedback, setUserIdCopyFeedback] = useState<{ userId: string; message: string; error: boolean } | null>(null);
   const [overviewError, setOverviewError] = useState('');
   const [resortSearch, setResortSearch] = useState('');
 
@@ -179,6 +180,20 @@ export function AdminDashboard() {
       setCopyFeedback({ bookingId, message: 'Could not copy booking reference', error: true });
     }
     window.setTimeout(() => setCopyFeedback(null), 2500);
+  };
+
+  const handleCopyUserId = async (
+    event: React.MouseEvent<HTMLButtonElement>,
+    userId: string
+  ) => {
+    event.stopPropagation();
+    try {
+      await copyTextToClipboard(userId);
+      setUserIdCopyFeedback({ userId, message: 'User ID copied!', error: false });
+    } catch {
+      setUserIdCopyFeedback({ userId, message: 'Could not copy user ID', error: true });
+    }
+    window.setTimeout(() => setUserIdCopyFeedback(null), 2500);
   };
 
   const filteredResorts = data
@@ -441,7 +456,33 @@ export function AdminDashboard() {
                   <tbody className="divide-y divide-stone-100">
                     {data.users.map((u) => (
                       <tr key={u._id}>
-                        <td className="px-5 py-3.5 font-semibold text-[#0F2926]">{u.fullName}</td>
+                        <td className="px-5 py-3.5 font-semibold text-[#0F2926]">
+                          <div>{u.fullName}</div>
+                          <div className="mt-1 flex flex-wrap items-center gap-1 text-[11px] font-normal text-stone-500">
+                            <span className="font-mono">{u._id}</span>
+                            <button
+                              type="button"
+                              aria-label={`Copy user ID ${u._id}`}
+                              title="Copy user ID"
+                              onClick={(event) => handleCopyUserId(event, u._id)}
+                              className="rounded p-1 text-stone-500 transition-colors hover:bg-stone-100 hover:text-[#0F2926]"
+                            >
+                              {userIdCopyFeedback?.userId === u._id && !userIdCopyFeedback.error ? (
+                                <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                              ) : (
+                                <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                              )}
+                            </button>
+                            {userIdCopyFeedback?.userId === u._id && (
+                              <span
+                                role={userIdCopyFeedback.error ? 'alert' : 'status'}
+                                className={userIdCopyFeedback.error ? 'text-red-700' : 'text-emerald-700'}
+                              >
+                                {userIdCopyFeedback.message}
+                              </span>
+                            )}
+                          </div>
+                        </td>
                         <td className="px-5 py-3.5 text-xs text-stone-600">{u.email}</td>
                         <td className="px-5 py-3.5">
                           <select

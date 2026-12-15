@@ -28,6 +28,18 @@ describe('copyTextToClipboard', () => {
     assert.equal(copied, '65a1c4f03931a62e8a204b17');
   });
 
+  it('copies the exact user ID', async () => {
+    let copied = '';
+
+    await copyTextToClipboard('65a1c4f03931a62e8a204b17', {
+      writeText: async (value) => {
+        copied = value;
+      },
+    });
+
+    assert.equal(copied, '65a1c4f03931a62e8a204b17');
+  });
+
   it('propagates clipboard failures for the UI to handle', async () => {
     const failure = new Error('Clipboard unavailable');
 
