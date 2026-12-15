@@ -11,6 +11,7 @@ import { validateBody } from '../middleware/validate.js';
 import { recordAudit } from '../services/audit.js';
 
 const router = Router();
+const guestContactFields = 'fullName email phone';
 router.use(requireAuth, requireRole('staff', 'manager', 'admin'));
 
 // Valid room status transitions
@@ -39,7 +40,7 @@ router.get(
   '/overview',
   asyncHandler(async (req, res) => {
     const requestedResortId = req.query.resortId as string | undefined;
-    const staffScope = req.user?.role === 'staff';
+    const staffScope = req.user?.role !== 'admin';
     if (staffScope && (!req.user?.assignedResortId || (requestedResortId && requestedResortId !== req.user.assignedResortId))) {
       throw new AppError(403, 'An assigned resort is required to view its bookings.');
     }
@@ -60,6 +61,11 @@ router.get(
     // Room filters
     const roomStatusFilter = (req.query.roomStatus as string) || '';
     const roomFloorFilter = (req.query.roomFloor as string) || '';
+    const roomType = String(req.query.roomType || '');
+    const roomGuests = String(req.query.roomGuests || '');
+    if (roomGuests && (!Number.isSafeInteger(Number(roomGuests)) || Number(roomGuests) < 1)) {
+      throw new AppError(400, 'Guest count must be a positive integer.');
+    }
 
     // Build booking query (without search - we'll filter search in memory after populate)
     const bookingQuery: Record<string, unknown> = { ...resortFilter };
@@ -114,21 +120,32 @@ router.get(
     const upcoming = (field: 'checkIn' | 'checkOut', status: string) =>
       Booking.find({ ...resortFilter, status, [field]: { $gte: startOfToday, $lt: endOfWeek } })
         .select('bookingCode guestId roomId roomTypeId guestsCount checkIn checkOut status')
-        .populate('guestId', 'fullName')
+        .populate('guestId', guestContactFields)
         .populate('roomId', 'roomNumber')
         .populate('roomTypeId', 'name')
         .sort({ [field]: 1, bookingCode: 1 })
         .lean();
     const [upcomingArrivals, upcomingDepartures, checkIns, checkouts, pendingTickets,
-      resorts, bookings, rooms, tickets, staffUsers] = await Promise.all([
+      earlyCheckIns, specialRequests, resorts, bookings, rooms, tickets, staffUsers] = await Promise.all([
       upcoming('checkIn', arrivals.status),
       upcoming('checkOut', departures.status),
       Booking.countDocuments({ ...resortFilter, checkedInAt: today }),
       Booking.countDocuments({ ...resortFilter, checkedOutAt: today }),
       ServiceRequest.countDocuments({ ...resortFilter, status: { $ne: 'resolved' } }),
+      Booking.find({ ...resortFilter, status: 'confirmed', earlyCheckInStatus: { $exists: true } })
+        .select('bookingCode guestId roomId checkIn requestedArrivalTime earlyCheckInStatus')
+        .populate('guestId', 'fullName')
+        .populate('roomId', 'roomNumber housekeepingStatus isActive')
+        .sort({ checkIn: 1, requestedArrivalTime: 1 })
+        .lean(),
+      Booking.find({ ...resortFilter, status: { $in: ['confirmed', 'checked_in'] }, specialRequests: /\S/ })
+        .select('bookingCode guestId specialRequests specialRequestsFulfilled')
+        .populate('guestId', 'fullName')
+        .sort({ specialRequestsFulfilled: 1, checkIn: 1 })
+        .lean(),
       Resort.find({ status: { $ne: 'archived' }, ...(staffScope ? { _id: resortId } : {}) }).select('name location').lean(),
       Booking.find(bookingQuery)
-        .populate('guestId', 'fullName email phone')
+        .populate('guestId', guestContactFields)
         .populate('roomTypeId', 'name category')
         .populate('roomId', 'roomNumber floor housekeepingStatus')
         .populate('resortId', 'name')
@@ -136,7 +153,9 @@ router.get(
         .limit(200)
         .lean(),
       Room.find({ ...resortFilter, isActive: true })
-        .populate('roomTypeId', 'name category basePrice')
+        .populate<{ roomTypeId: { _id: string; name: string; maxGuests: number } | null }>(
+          'roomTypeId', 'name category basePrice maxGuests'
+        )
         .populate('resortId', 'name')
         .sort({ roomNumber: 1 })
         .lean(),
@@ -155,17 +174,33 @@ router.get(
         .lean(),
     ]);
 
-    // Apply room filters in memory (since we need to filter after populate)
-    let filteredRooms = rooms;
-    if (roomStatusFilter && ['available', 'occupied', 'dirty', 'cleaning', 'maintenance'].includes(roomStatusFilter)) {
-      filteredRooms = rooms.filter((r: Record<string, unknown>) => r.housekeepingStatus === roomStatusFilter);
-    }
-    if (roomFloorFilter) {
-      const floorNum = parseInt(roomFloorFilter, 10);
-      if (!isNaN(floorNum)) {
-        filteredRooms = filteredRooms.filter((r: Record<string, unknown>) => r.floor === floorNum);
+    // Housekeeping filters narrow the room list, not the resort's occupancy.
+    const counts: Record<HousekeepingStatus, number> = {
+      occupied: 0, available: 0, dirty: 0, cleaning: 0, maintenance: 0,
+    };
+    for (const room of rooms) counts[room.housekeepingStatus]++;
+    const occupancy = {
+      total: rooms.length,
+      ...counts,
+      percentage: rooms.length ? Math.round(100 * counts.occupied / rooms.length) : 0,
+    };
+
+    const types = new Map<string, string>();
+    const floors = new Set<number>();
+    let maxGuests = 0;
+    const status = Object.keys(counts).includes(roomStatusFilter) ? roomStatusFilter : '';
+    const filteredRooms = rooms.filter(room => {
+      const type = room.roomTypeId;
+      floors.add(room.floor);
+      if (type) {
+        types.set(String(type._id), type.name);
+        maxGuests = Math.max(maxGuests, type.maxGuests);
       }
-    }
+      return (!status || room.housekeepingStatus === status)
+        && (!roomFloorFilter || room.floor === Number(roomFloorFilter))
+        && (!roomType || String(type?._id) === roomType)
+        && (!roomGuests || (type?.maxGuests ?? 0) >= Number(roomGuests));
+    });
 
     // Apply search filter in memory (booking code OR guest name)
     let filteredBookings = bookings;
@@ -192,7 +227,15 @@ router.get(
       operations: { expectedArrivals, expectedDepartures, checkIns, checkouts, pendingTickets },
       resorts,
       bookings: filteredBookings,
+      earlyCheckIns,
+      specialRequests,
       rooms: filteredRooms,
+      roomOptions: {
+        types: Array.from(types, ([id, name]) => ({ id, name })),
+        floors: [...floors].sort((a, b) => a - b),
+        maxGuests,
+      },
+      occupancy,
       tickets,
       staffUsers,
       appliedFilters: {
@@ -204,8 +247,79 @@ router.get(
         ticketStatus: ticketStatusFilter,
         roomStatus: roomStatusFilter,
         roomFloor: roomFloorFilter,
+        roomType,
+        roomGuests,
       },
     });
+  })
+);
+
+router.patch(
+  '/bookings/:id/early-check-in',
+  validateBody(z.object({ decision: z.enum(['approved', 'rejected']) }).strict()),
+  asyncHandler(async (req, res) => {
+    const { role, assignedResortId } = req.user!;
+    if (role !== 'admin' && !assignedResortId) throw new AppError(403, 'No assigned resort.');
+    const scope = role === 'admin' ? {} : { resortId: assignedResortId };
+    const booking = await Booking.findOne({ _id: req.params.id, ...scope });
+    if (!booking) throw new AppError(404, 'Booking not found.');
+    if (booking.status !== 'confirmed' || booking.earlyCheckInStatus !== 'pending' || !booking.requestedArrivalTime) {
+      throw new AppError(409, 'This booking has no eligible pending request.');
+    }
+
+    const { decision } = req.body;
+    if (decision === 'approved') {
+      const resort = await Resort.findById(booking.resortId).select('checkInTime status');
+      if (!resort || resort.status !== 'active' || booking.requestedArrivalTime >= resort.checkInTime ||
+          booking.checkIn.getTime() < new Date().setUTCHours(0, 0, 0, 0) || booking.checkedInAt || booking.checkedOutAt) {
+        throw new AppError(409, 'This booking is not eligible for early check-in.');
+      }
+      const ready = await Room.exists({
+        _id: booking.roomId, resortId: booking.resortId, roomTypeId: booking.roomTypeId,
+        isActive: true, housekeepingStatus: 'available',
+      });
+      if (!ready) throw new AppError(409, 'The assigned room is not ready for early check-in.');
+    }
+
+    const updated = await Booking.findOneAndUpdate({
+      _id: booking._id, resortId: booking.resortId, roomId: booking.roomId,
+      status: 'confirmed', earlyCheckInStatus: 'pending', checkIn: booking.checkIn,
+      requestedArrivalTime: booking.requestedArrivalTime,
+    }, { $set: { earlyCheckInStatus: decision } }, { new: true }).select('bookingCode status earlyCheckInStatus');
+    if (!updated) throw new AppError(409, 'The booking changed. Refresh and try again.');
+    await recordAudit({
+      req, action: 'EARLY_CHECK_IN_' + decision.toUpperCase(), entityType: 'Booking',
+      entityId: booking.id, details: `Early check-in ${decision} for ${booking.bookingCode}`,
+    });
+    res.json({ booking: updated });
+  })
+);
+
+router.patch(
+  '/bookings/:id/fulfill-request',
+  validateBody(z.object({ specialRequests: z.string().regex(/\S/).max(500) }).strict()),
+  asyncHandler(async (req, res) => {
+    const { role, assignedResortId } = req.user!;
+    if (role !== 'admin' && !assignedResortId) throw new AppError(403, 'No assigned resort.');
+
+    // Match the text staff reviewed so a guest edit cannot be fulfilled by mistake.
+    const booking = await Booking.findOneAndUpdate(
+      {
+        _id: req.params.id,
+        ...(role !== 'admin' && { resortId: assignedResortId }),
+        status: { $in: ['confirmed', 'checked_in'] },
+        specialRequests: req.body.specialRequests,
+        specialRequestsFulfilled: { $ne: true },
+      },
+      { $set: { specialRequestsFulfilled: true } },
+      { new: true }
+    ).select('bookingCode specialRequestsFulfilled');
+    if (!booking) throw new AppError(409, 'This request is no longer available. Refresh the dashboard.');
+    await recordAudit({
+      req, action: 'SPECIAL_REQUEST_FULFILLED', entityType: 'Booking',
+      entityId: booking._id.toString(), details: `Fulfilled request for ${booking.bookingCode}`,
+    });
+    res.json({ booking });
   })
 );
 
@@ -213,7 +327,7 @@ router.post(
   '/bookings/:id/check-in',
   asyncHandler(async (req, res) => {
     const booking = await Booking.findById(req.params.id)
-      .populate('guestId', 'fullName email phone')
+      .populate('guestId', guestContactFields)
       .populate('roomTypeId', 'name category')
       .populate('roomId', 'roomNumber floor housekeepingStatus')
       .populate('resortId', 'name');
@@ -222,7 +336,7 @@ router.post(
     // Enforce resort scope for non-admin users
     const userResortId = req.user?.assignedResortId;
     const bookingResortId = booking.resortId?._id?.toString() || booking.resortId?.toString();
-    if (req.user?.role !== 'admin' && userResortId && bookingResortId !== userResortId) {
+    if (req.user?.role !== 'admin' && (!userResortId || bookingResortId !== userResortId)) {
       throw new AppError(403, 'Cannot check in bookings outside your assigned resort.');
     }
 
@@ -246,7 +360,7 @@ router.post(
 
     // Return populated booking for confirmation dialog details
     const populatedBooking = await Booking.findById(booking._id)
-      .populate('guestId', 'fullName email phone')
+      .populate('guestId', guestContactFields)
       .populate('roomTypeId', 'name category')
       .populate('roomId', 'roomNumber floor housekeepingStatus')
       .populate('resortId', 'name')
@@ -260,7 +374,7 @@ router.post(
   '/bookings/:id/check-out',
   asyncHandler(async (req, res) => {
     const booking = await Booking.findById(req.params.id)
-      .populate('guestId', 'fullName email phone')
+      .populate('guestId', guestContactFields)
       .populate('roomTypeId', 'name category')
       .populate('roomId', 'roomNumber floor housekeepingStatus')
       .populate('resortId', 'name');
@@ -269,7 +383,7 @@ router.post(
     // Enforce resort scope for non-admin users
     const userResortId = req.user?.assignedResortId;
     const bookingResortId = booking.resortId?._id?.toString() || booking.resortId?.toString();
-    if (req.user?.role !== 'admin' && userResortId && bookingResortId !== userResortId) {
+    if (req.user?.role !== 'admin' && (!userResortId || bookingResortId !== userResortId)) {
       throw new AppError(403, 'Cannot check out bookings outside your assigned resort.');
     }
 
@@ -293,7 +407,7 @@ router.post(
 
     // Return populated booking for confirmation dialog details
     const populatedBooking = await Booking.findById(booking._id)
-      .populate('guestId', 'fullName email phone')
+      .populate('guestId', guestContactFields)
       .populate('roomTypeId', 'name category')
       .populate('roomId', 'roomNumber floor housekeepingStatus')
       .populate('resortId', 'name')

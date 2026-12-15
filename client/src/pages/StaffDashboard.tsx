@@ -6,6 +6,8 @@ import {
   DoorOpen,
   LogIn,
   LogOut,
+  Mail,
+  Phone,
   Sparkles,
   Search,
   X,
@@ -39,12 +41,27 @@ interface StaffUser {
 }
 
 type BookingDetails = Pick<Booking, '_id' | 'bookingCode' | 'checkIn' | 'checkOut' | 'status' | 'guestsCount'> & {
-  guestId: string | { fullName: string } | null;
+  guestId: string | { fullName: string; email?: string; phone?: string } | null;
   roomId: { roomNumber: string } | null;
   roomTypeId: { name: string } | null;
 };
 
+interface GuestRequest {
+  _id: string;
+  bookingCode: string;
+  guestId: { fullName: string } | null;
+  specialRequests: string;
+  specialRequestsFulfilled?: boolean;
+}
+
 interface StaffOverview {
+  earlyCheckIns: Array<Pick<GuestRequest, '_id' | 'guestId' | 'bookingCode'> & {
+    checkIn: string;
+    requestedArrivalTime: string;
+    earlyCheckInStatus: 'pending' | 'approved' | 'rejected';
+    roomId: Pick<RoomUnit, 'roomNumber' | 'housekeepingStatus' | 'isActive'> | null;
+  }>;
+  specialRequests: GuestRequest[];
   upcomingArrivals: BookingDetails[];
   upcomingDepartures: BookingDetails[];
   operations: {
@@ -58,29 +75,21 @@ interface StaffOverview {
   resorts: Array<{ _id: string; name: string; location: string }>;
   bookings: Booking[];
   rooms: RoomUnit[];
+  occupancy: Record<RoomUnit['housekeepingStatus'] | 'total' | 'percentage', number>;
   tickets: ServiceRequestItem[];
   staffUsers: StaffUser[];
-  appliedFilters?: {
-    search: string;
-    status: string;
-    view: string;
-    ticketAssignee: string;
-    ticketPriority: string;
-    ticketStatus: string;
-    roomStatus: string;
-    roomFloor: string;
-  };
+  roomOptions: { types: { id: string; name: string }[]; floors: number[]; maxGuests: number };
 }
 
-interface FilterState {
+const emptyRoomFilters = { roomStatus: '', roomFloor: '', roomType: '', roomGuests: '' };
+
+interface FilterState extends Readonly<typeof emptyRoomFilters> {
   search: string;
   status: string;
   view: string;
   ticketAssignee: string;
   ticketPriority: string;
   ticketStatus: string;
-  roomStatus: string;
-  roomFloor: string;
 }
 
 interface RoomCardProps {
@@ -120,7 +129,9 @@ function RoomCard({ room, onStatusChange, onNotesChange }: RoomCardProps) {
             Floor {room.floor}
           </span>
           <h3 className="text-lg font-bold text-[#0F2926]">Room {room.roomNumber}</h3>
-          <p className="text-xs text-stone-600">{room.roomTypeId?.name}</p>
+          <p className="text-xs text-stone-600">{room.roomTypeId?.name}
+            {room.roomTypeId?.maxGuests && ` · Up to ${room.roomTypeId.maxGuests} guests`}
+          </p>
         </div>
         <StatusBadge status={room.housekeepingStatus} />
       </div>
@@ -210,7 +221,8 @@ export function StaffDashboard() {
   }, []);
   const greeting = staffGreeting(user, data?.resorts, now);
   const [selectedResortId, setSelectedResortId] = useState<string>('');
-  const [tab, setTab] = useState<'desk' | 'rooms' | 'tickets'>('desk');
+  const [tab, setTab] = useState<'desk' | 'rooms' | 'tickets' | 'requests' | 'early'>('desk');
+  const [requestError, setRequestError] = useState('');
   const [loading, setLoading] = useState(true);
   const [filters, setFilters] = useState<FilterState>({
     search: '',
@@ -219,8 +231,7 @@ export function StaffDashboard() {
     ticketAssignee: '',
     ticketPriority: '',
     ticketStatus: '',
-    roomStatus: '',
-    roomFloor: '',
+    ...emptyRoomFilters,
   });
 
   // Confirmation dialog state
@@ -243,66 +254,37 @@ export function StaffDashboard() {
   const [pendingCheckOut, setPendingCheckOut] = useState<Booking | null>(null);
   const [actionLoading, setActionLoading] = useState<string | null>(null);
 
-  const buildQueryString = (resortId = selectedResortId) => {
-    const params = new URLSearchParams();
-    if (resortId) params.set('resortId', resortId);
-    if (filters.search) params.set('search', filters.search);
-    if (filters.status) params.set('status', filters.status);
-    if (filters.view) params.set('view', filters.view);
-    if (filters.ticketAssignee) params.set('ticketAssignee', filters.ticketAssignee);
-    if (filters.ticketPriority) params.set('ticketPriority', filters.ticketPriority);
-    if (filters.ticketStatus) params.set('ticketStatus', filters.ticketStatus);
-    if (filters.roomStatus) params.set('roomStatus', filters.roomStatus);
-    if (filters.roomFloor) params.set('roomFloor', filters.roomFloor);
-    return params.toString() ? `?${params.toString()}` : '';
-  };
-
-  const loadOverview = async (resortId = selectedResortId) => {
+  const latestRequest = useRef(0);
+  const loadOverview = async (resortId = selectedResortId, current = filters) => {
+    const requestId = ++latestRequest.current;
     setLoading(true);
     try {
-      const qs = buildQueryString(resortId);
-      const res = await apiRequest<StaffOverview>(`/staff/overview${qs}`);
+      const params = new URLSearchParams();
+      if (resortId) params.set('resortId', resortId);
+      for (const [key, value] of Object.entries(current)) {
+        if (value) params.set(key, value);
+      }
+      const res = await apiRequest<StaffOverview>(`/staff/overview?${params}`);
+      if (requestId !== latestRequest.current) return;
       setData(res);
-      if (!selectedResortId && res.activeResortId) {
-        setSelectedResortId(res.activeResortId);
-      }
-      // Sync filters with server response
-      if (res.appliedFilters) {
-        setFilters((prev) => ({
-          ...prev,
-          search: res.appliedFilters!.search || '',
-          status: res.appliedFilters!.status || '',
-          view: res.appliedFilters!.view || '',
-          ticketAssignee: res.appliedFilters!.ticketAssignee || '',
-          ticketPriority: res.appliedFilters!.ticketPriority || '',
-          ticketStatus: res.appliedFilters!.ticketStatus || '',
-          roomStatus: res.appliedFilters!.roomStatus || '',
-          roomFloor: res.appliedFilters!.roomFloor || '',
-        }));
-      }
+      if (!resortId && res.activeResortId) setSelectedResortId(res.activeResortId);
     } finally {
-      setLoading(false);
+      if (requestId === latestRequest.current) setLoading(false);
     }
   };
 
-  const handleFilterChange = (key: keyof FilterState, value: string) => {
-    setFilters((prev) => ({ ...prev, [key]: value }));
-    loadOverview();
+  const updateFilters = (changes: Partial<FilterState>, resortId = selectedResortId) => {
+    const next = { ...filters, ...changes };
+    setFilters(next);
+    loadOverview(resortId, next);
   };
-
-  const clearFilters = () => {
-    setFilters({ search: '', status: '', view: '', ticketAssignee: '', ticketPriority: '', ticketStatus: '', roomStatus: '', roomFloor: '' });
-    loadOverview();
-  };
-
-  const clearRoomFilters = () => {
-    setFilters((prev) => ({ ...prev, roomStatus: '', roomFloor: '' }));
-    loadOverview();
-  };
+  const handleFilterChange = (key: keyof FilterState, value: string) => updateFilters({ [key]: value });
+  const clearFilters = () => updateFilters({ search: '', status: '', view: '' });
+  const clearRoomFilters = () => updateFilters(emptyRoomFilters);
 
   const hasActiveFilters = filters.search || filters.status || filters.view;
   const hasActiveTicketFilters = filters.ticketAssignee || filters.ticketPriority || filters.ticketStatus;
-  const hasActiveRoomFilters = filters.roomStatus || filters.roomFloor;
+  const hasActiveRoomFilters = filters.roomStatus || filters.roomFloor || filters.roomType || filters.roomGuests;
 
   const operationsDay = now.toISOString().slice(0, 10);
   useEffect(() => {
@@ -371,6 +353,22 @@ export function StaffDashboard() {
     await loadOverview();
   };
 
+  const updateRequest = async (id: string, action: 'fulfill-request' | 'early-check-in', body: Record<string, string>) => {
+    setActionLoading(id);
+    setRequestError('');
+    try {
+      await apiRequest(`/staff/bookings/${id}/${action}`, {
+        method: 'PATCH',
+        body: JSON.stringify(body),
+      });
+      await loadOverview();
+    } catch (error) {
+      setRequestError(error instanceof Error ? error.message : 'Unable to update this request.');
+    } finally {
+      setActionLoading(null);
+    }
+  };
+
   const handleTicketStatus = async (
     ticketId: string,
     status: ServiceRequestItem['status']
@@ -405,12 +403,18 @@ export function StaffDashboard() {
   };
 
   const bookings = data?.bookings || [];
+  const detailGuest = typeof details?.guestId === 'object' ? details.guestId : null;
+  const canViewContact = user?.role === 'admin' ||
+    ((user?.role === 'staff' || user?.role === 'manager') &&
+      user.assignedResortId && user.assignedResortId === data?.activeResortId);
+  const phone = canViewContact && detailGuest?.phone?.trim();
+  const email = canViewContact && detailGuest?.email?.trim();
   const rooms = data?.rooms || [];
   const tickets = data?.tickets || [];
 
   const operations = data?.operations;
   const inHouseCount = bookings.filter((b) => b.status === 'checked_in').length;
-  const readyRoomsCount = rooms.filter((r) => r.housekeepingStatus === 'available').length;
+  const occupancy = data?.occupancy;
 
   return (
     <DashboardShell
@@ -423,7 +427,7 @@ export function StaffDashboard() {
             value={selectedResortId}
             onChange={(e) => {
               setSelectedResortId(e.target.value);
-              loadOverview(e.target.value);
+              updateFilters(emptyRoomFilters, e.target.value);
             }}
             className="rounded-full border border-stone-300 bg-white px-4 py-2 text-xs font-semibold text-[#0F2926]"
           >
@@ -477,13 +481,22 @@ export function StaffDashboard() {
           icon={<Sparkles className="h-5 w-5" />}
           accent="gold"
         />
-        <KpiCard
-          label="Rooms Ready"
-          value={`${readyRoomsCount} / ${rooms.length}`}
-          subtitle="Clean & inspected"
-          icon={<BedDouble className="h-5 w-5" />}
-          accent="slate"
-        />
+        <section className="rounded-2xl border border-stone-200/80 bg-white p-5 shadow-xs sm:col-span-2">
+          <div className="flex items-center justify-between gap-3">
+            <h3 className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-stone-500">
+              <BedDouble className="h-5 w-5" /> Room occupancy
+            </h3>
+            <span className="text-2xl font-bold text-[#0F2926]">{occupancy ? `${occupancy.percentage}%` : '—'}</span>
+          </div>
+          <dl className="mt-3 grid grid-cols-3 gap-y-3 text-center sm:grid-cols-6">
+            {(['total', 'occupied', 'available', 'dirty', 'cleaning', 'maintenance'] as const).map(status => (
+              <div key={status}>
+                <dt className="text-xs capitalize text-stone-500">{status}</dt>
+                <dd className="font-bold text-[#0F2926]">{occupancy?.[status] ?? '—'}</dd>
+              </div>
+            ))}
+          </dl>
+        </section>
       </div>
 
       {data && ([
@@ -531,10 +544,12 @@ export function StaffDashboard() {
           { id: 'desk', label: `Front Desk Queue (${bookings.length})` },
           { id: 'rooms', label: `Housekeeping Matrix (${rooms.length})` },
           { id: 'tickets', label: `Service Tickets (${tickets.length})` },
+          { id: 'requests', label: `Guest Special Requests (${data?.specialRequests.length ?? 0})` },
+          { id: 'early', label: `Early Check-in (${data?.earlyCheckIns.length ?? 0})` },
         ].map((item) => (
           <button
             key={item.id}
-            onClick={() => setTab(item.id as typeof tab)}
+            onClick={() => { setRequestError(''); setTab(item.id as typeof tab); }}
             className={`rounded-full px-5 py-2 text-xs font-semibold transition-colors cursor-pointer ${
               tab === item.id
                 ? 'bg-[#0F2926] text-white'
@@ -683,10 +698,7 @@ export function StaffDashboard() {
           {/* Clear Filters */}
           {hasActiveTicketFilters && (
             <button
-              onClick={() => {
-                setFilters((prev) => ({ ...prev, ticketAssignee: '', ticketPriority: '', ticketStatus: '' }));
-                loadOverview();
-              }}
+              onClick={() => updateFilters({ ticketAssignee: '', ticketPriority: '', ticketStatus: '' })}
               className="inline-flex items-center gap-1.5 rounded-full border border-stone-300 bg-white px-3 py-1.5 text-xs font-semibold text-stone-700 hover:bg-stone-100 transition-colors cursor-pointer"
             >
               <X className="h-3.5 w-3.5" />
@@ -698,17 +710,32 @@ export function StaffDashboard() {
 
       {/* Room Filters - only show on rooms tab */}
       {tab === 'rooms' && data && (
-        <div className="mt-4 flex flex-col sm:flex-row gap-3 items-start sm:items-center">
+        <div className="mt-4 flex flex-wrap gap-3 items-center">
+          <select aria-label="Room type" value={filters.roomType}
+            onChange={e => handleFilterChange('roomType', e.target.value)}
+            className="max-w-full cursor-pointer rounded-full border border-stone-300 bg-white px-4 py-2 text-sm text-[#0F2926]">
+            <option value="">All room types</option>
+            {data.roomOptions.types.map(type => <option key={type.id} value={type.id}>{type.name}</option>)}
+          </select>
+          <select aria-label="Guest capacity" value={filters.roomGuests}
+            onChange={e => handleFilterChange('roomGuests', e.target.value)}
+            className="cursor-pointer rounded-full border border-stone-300 bg-white px-4 py-2 text-sm text-[#0F2926]">
+            <option value="">Any capacity</option>
+            {Array.from({ length: data.roomOptions.maxGuests }, (_, i) => (
+              <option key={i} value={i + 1}>{i + 1} guest{i ? 's' : ''}</option>
+            ))}
+          </select>
           {/* Room Status Filter */}
           <div className="relative w-full sm:w-48">
             <Layers className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-stone-400" />
             <select
+              aria-label="Room availability"
               value={filters.roomStatus}
               onChange={(e) => handleFilterChange('roomStatus', e.target.value)}
               className="w-full appearance-none pl-9 pr-8 py-2 text-sm border border-stone-300 rounded-full bg-white text-[#0F2926] focus:outline-none focus:ring-2 focus:ring-[#9E7840] focus:border-transparent cursor-pointer"
             >
               <option value="">All Statuses</option>
-              <option value="available">Available</option>
+              <option value="available">Ready to assign</option>
               <option value="occupied">Occupied</option>
               <option value="dirty">Dirty</option>
               <option value="cleaning">Cleaning</option>
@@ -725,13 +752,13 @@ export function StaffDashboard() {
           <div className="relative w-full sm:w-40">
             <Building2 className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-stone-400" />
             <select
+              aria-label="Room floor"
               value={filters.roomFloor}
               onChange={(e) => handleFilterChange('roomFloor', e.target.value)}
               className="w-full appearance-none pl-9 pr-8 py-2 text-sm border border-stone-300 rounded-full bg-white text-[#0F2926] focus:outline-none focus:ring-2 focus:ring-[#9E7840] focus:border-transparent cursor-pointer"
             >
               <option value="">All Floors</option>
-              {Array.from(new Set(data.rooms.map((r) => r.floor)))
-                .sort((a, b) => a - b)
+              {data.roomOptions.floors
                 .map((floor) => (
                   <option key={floor} value={String(floor)}>
                     Floor {floor}
@@ -745,14 +772,16 @@ export function StaffDashboard() {
             </span>
           </div>
 
-          {/* Clear Filters */}
+          <span role="status" className="text-sm font-semibold text-[#0F2926]">
+            {loading ? 'Updating…' : `${rooms.length} of ${data.occupancy.total} rooms`}
+          </span>
           {hasActiveRoomFilters && (
             <button
               onClick={clearRoomFilters}
               className="inline-flex items-center gap-1.5 rounded-full border border-stone-300 bg-white px-3 py-1.5 text-xs font-semibold text-stone-700 hover:bg-stone-100 transition-colors cursor-pointer"
             >
               <X className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Clear</span>
+              Reset filters
             </button>
           )}
         </div>
@@ -805,7 +834,7 @@ export function StaffDashboard() {
                       </td>
                       <td className="px-5 py-4">
                         <p className="font-semibold text-[#0F2926]">{guest?.fullName || 'Guest'}</p>
-                        <p className="text-xs text-stone-500">{guest?.email}</p>
+                        {canViewContact && guest?.email && <p className="text-xs text-stone-500">{guest.email}</p>}
                       </td>
                       <td className="px-5 py-4">
                         <p className="font-medium text-stone-800">Unit {b.roomId?.roomNumber}</p>
@@ -848,8 +877,71 @@ export function StaffDashboard() {
             </table>
           )}
         </div>
+      ) : tab === 'early' ? (
+        <section aria-label="Early check-in requests" className="mt-6 space-y-3">
+          {requestError && <p role="alert" className="text-sm text-rose-700">{requestError}</p>}
+          {!data?.earlyCheckIns.length ? (
+            <p className="text-sm text-stone-600">No early check-in requests for confirmed bookings.</p>
+          ) : <p className="text-sm text-stone-600">Times are local to the resort. Approval leaves the guest booked until front desk check-in.</p>}
+          {data?.earlyCheckIns.map(item => {
+            const ready = item.roomId?.isActive && item.roomId.housekeepingStatus === 'available';
+            const eligible = ready && item.checkIn.slice(0, 10) >= operationsDay;
+            return (
+              <article key={item._id} className="flex flex-wrap items-center gap-4 rounded-2xl border border-stone-200 bg-white p-5 shadow-xs">
+                <div className="flex-1 basis-60">
+                  <h3 className="font-semibold text-[#0F2926]">{item.guestId?.fullName || 'Guest'}
+                    <span className="ml-3 font-mono text-xs text-[#9E7840]">{item.bookingCode}</span>
+                  </h3>
+                  <p className="mt-1 text-sm text-stone-600">Requested arrival · {formatDateShort(item.checkIn)} at <strong>{item.requestedArrivalTime}</strong></p>
+                </div>
+                <span className="text-sm text-stone-600">Room {item.roomId?.roomNumber || 'unassigned'} · {ready ? 'Ready' : 'Not ready'}</span>
+                <StatusBadge status={item.earlyCheckInStatus} />
+                {item.earlyCheckInStatus === 'pending' && (
+                  <div className="flex gap-2">
+                    <button disabled={!eligible || !!actionLoading || loading}
+                      onClick={() => updateRequest(item._id, 'early-check-in', { decision: 'approved' })}
+                      className="cursor-pointer rounded-full bg-[#0F2926] px-4 py-2 text-xs font-semibold text-white disabled:opacity-40">Approve</button>
+                    <button disabled={!!actionLoading || loading}
+                      onClick={() => updateRequest(item._id, 'early-check-in', { decision: 'rejected' })}
+                      className="cursor-pointer rounded-full border border-rose-200 px-4 py-2 text-xs font-semibold text-rose-700 disabled:opacity-40">Reject</button>
+                  </div>
+                )}
+              </article>
+            );
+          })}
+        </section>
+      ) : tab === 'requests' ? (
+        <section aria-label="Guest special requests" className="mt-6 space-y-3">
+          {requestError && <p role="alert" className="text-sm text-rose-700">{requestError}</p>}
+          {!data?.specialRequests.length && (
+            <p className="text-sm text-stone-600">No special requests for active bookings.</p>
+          )}
+          {data?.specialRequests.map(request => (
+            <article key={request._id} className="flex flex-wrap items-center gap-4 rounded-2xl border border-stone-200 bg-white p-5 shadow-xs">
+              <div className="min-w-0 flex-1 basis-64">
+                <h3 className="font-semibold text-[#0F2926]">
+                  {request.guestId?.fullName || 'Guest'}
+                  <span className="ml-3 font-mono text-xs text-[#9E7840]">{request.bookingCode}</span>
+                </h3>
+                <p className="mt-1 whitespace-pre-wrap break-words text-sm text-stone-600">{request.specialRequests}</p>
+              </div>
+              <StatusBadge status={request.specialRequestsFulfilled ? 'fulfilled' : 'pending'} />
+              {!request.specialRequestsFulfilled && (
+                <button
+                  disabled={!!actionLoading || loading}
+                  onClick={() => updateRequest(request._id, 'fulfill-request', { specialRequests: request.specialRequests })}
+                  className="inline-flex cursor-pointer items-center gap-2 rounded-full bg-[#0F2926] px-4 py-2 text-xs font-semibold text-white disabled:opacity-50"
+                >
+                  <CheckCircle2 className="h-4 w-4" />
+                  {actionLoading === request._id ? 'Saving…' : 'Mark as fulfilled'}
+                </button>
+              )}
+            </article>
+          ))}
+        </section>
       ) : tab === 'rooms' ? (
         <div className="mt-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          {!loading && !rooms.length && <p className="col-span-full text-sm text-stone-600">No rooms match these filters.</p>}
           {rooms.map((room) => (
             <RoomCard
               key={room._id}
@@ -958,8 +1050,28 @@ export function StaffDashboard() {
           </button>
         </div>
         {details && (
-          <dl className="mt-4 grid grid-cols-[auto_1fr] gap-3 text-sm text-stone-500 [&>dd]:text-right [&>dd]:font-semibold [&>dd]:text-[#0F2926]">
-            <dt>Guest</dt><dd>{typeof details.guestId === 'object' && details.guestId?.fullName || 'Guest'}</dd>
+          <dl className="mt-4 grid grid-cols-[auto_minmax(0,1fr)] gap-3 text-sm text-stone-500 [&>dd]:text-right [&>dd]:font-semibold [&>dd]:text-[#0F2926]">
+            <dt>Guest</dt><dd>{detailGuest?.fullName || 'Guest'}</dd>
+            {phone && /\d/.test(phone) && (
+              <>
+                <dt>Phone</dt>
+                <dd>
+                  <a href={`tel:${phone.replace(/[^+\d]/g, '')}`} className="inline-flex items-center gap-2 text-emerald-800 hover:underline">
+                    <Phone className="h-4 w-4 shrink-0" /> Call {phone}
+                  </a>
+                </dd>
+              </>
+            )}
+            {email && (
+              <>
+                <dt>Email</dt>
+                <dd>
+                  <a href={`mailto:${encodeURIComponent(email).replace('%40', '@')}`} className="inline-flex max-w-full items-center gap-2 text-emerald-800 hover:underline">
+                    <Mail className="h-4 w-4 shrink-0" /><span className="break-all">{email}</span>
+                  </a>
+                </dd>
+              </>
+            )}
             <dt>Booking code</dt><dd className="font-mono">{details.bookingCode}</dd>
             <dt>Room</dt><dd>{details.roomId?.roomNumber || 'Unassigned'}</dd>
             <dt>Room type</dt><dd>{details.roomTypeId?.name || 'Unavailable'}</dd>

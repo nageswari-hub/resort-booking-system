@@ -8,6 +8,7 @@ import {
   Check,
   Copy,
   Database,
+  Download,
   Plus,
   ScrollText,
   ShieldCheck,
@@ -24,6 +25,7 @@ import { getAdminOverviewStats, getAdminSection } from '../lib/adminOverview.js'
 import { formatAccountCreatedAt } from '../lib/accountCreatedAt.js';
 import { adminUserRoles, buildAdminUserQuery, sortAdminUsers } from '../lib/adminUserFilters.js';
 import { getAdminUserStatus } from '../lib/adminUserStatus.js';
+import { buildAdminUsersCsv } from '../lib/adminUsersCsv.js';
 import { formatCurrencyExact, formatDateShort } from '../lib/format';
 import { AuditLogItem, Resort, UserRole } from '../types';
 
@@ -243,6 +245,19 @@ export function AdminDashboard() {
       setUserEmailCopyFeedback({ userId, message: 'Could not copy email', error: true });
     }
     window.setTimeout(() => setUserEmailCopyFeedback(null), 2500);
+  };
+
+  const handleExportUsersCsv = () => {
+    const csv = buildAdminUsersCsv(sortedUsers);
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+    const downloadUrl = URL.createObjectURL(blob);
+    const downloadLink = document.createElement('a');
+    downloadLink.href = downloadUrl;
+    downloadLink.download = 'admin-users.csv';
+    document.body.appendChild(downloadLink);
+    downloadLink.click();
+    downloadLink.remove();
+    window.setTimeout(() => URL.revokeObjectURL(downloadUrl), 0);
   };
 
   const handleCopyUserId = async (
@@ -509,7 +524,7 @@ export function AdminDashboard() {
 
             {tab === 'users' && (
               <div className="mt-6 space-y-4">
-                <div className="grid gap-3 rounded-2xl border border-stone-200 bg-white p-4 sm:grid-cols-2 xl:grid-cols-[minmax(16rem,1fr)_12rem_12rem_12rem_auto]">
+                <div className="grid gap-3 rounded-2xl border border-stone-200 bg-white p-4 sm:grid-cols-2 xl:grid-cols-[minmax(16rem,1fr)_12rem_12rem_12rem_auto_auto]">
                   <input
                     type="search"
                     value={userSearch}
@@ -569,6 +584,15 @@ export function AdminDashboard() {
                     className="rounded-xl border border-stone-300 px-4 py-2.5 text-sm font-semibold text-stone-700 hover:bg-stone-50 disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     Clear filters
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleExportUsersCsv}
+                    disabled={userPageLoading || users.length === 0}
+                    className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#0F2926] bg-[#0F2926] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#173D38] disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    <Download className="h-4 w-4" aria-hidden="true" />
+                    Export CSV
                   </button>
                 </div>
 

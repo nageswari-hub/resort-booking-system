@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { Resort } from '../models/Resort.js';
 import { RoomType } from '../models/RoomType.js';
 import { Room } from '../models/Room.js';
+import { Booking } from '../models/Booking.js';
 import { PricingRule } from '../models/PricingRule.js';
 import { asyncHandler, AppError } from '../middleware/errorHandler.js';
 import { getScopedResortId, requireAuth, requireRole } from '../middleware/auth.js';
@@ -56,10 +57,15 @@ const updateRoomTypeSchema = z.object({
 });
 
 const createRoomSchema = z.object({
-  resortId: z.string().min(1),
+  resortId: z.string().min(1).optional(),
   roomTypeId: z.string().min(1),
-  roomNumber: z.string().min(1).max(20),
+  roomNumber: z.string().trim().min(1).max(20),
   floor: z.number().int().min(1).max(50).optional(),
+  housekeepingStatus: z
+    .enum(['available', 'occupied', 'dirty', 'cleaning', 'maintenance'])
+    .optional(),
+  isActive: z.boolean().optional(),
+  notes: z.string().trim().max(300).optional(),
 });
 
 const createPricingRuleSchema = z.object({
@@ -76,6 +82,14 @@ router.get(
   '/analytics',
   asyncHandler(async (req, res) => {
     const requestedResortId = req.query.resortId as string | undefined;
+    if (
+      req.user?.role !== 'admin' &&
+      requestedResortId &&
+      req.user?.assignedResortId &&
+      requestedResortId !== req.user.assignedResortId
+    ) {
+      throw new AppError(403, 'You can only view inventory and analytics for your assigned resort');
+    }
     const resortId = getScopedResortId(req, requestedResortId);
 
     const [analytics, resorts, roomTypes, rooms, pricingRules] = await Promise.all([
@@ -92,6 +106,44 @@ router.get(
         .lean(),
     ]);
 
+    const categoryInventorySummary = roomTypes.map((rt) => {
+      const rtId = rt._id.toString();
+      const matchingRooms = rooms.filter((r) => {
+        const ref = r.roomTypeId as unknown as { _id?: { toString(): string } } | { toString(): string } | null;
+        const refId = ref && typeof ref === 'object' && '_id' in ref && ref._id ? ref._id.toString() : ref?.toString();
+        return refId === rtId;
+      });
+
+      const totalRooms = matchingRooms.length;
+      const activeRooms = matchingRooms.filter((r) => r.isActive !== false).length;
+      const inactiveRooms = matchingRooms.filter((r) => r.isActive === false).length;
+      const availableRooms = matchingRooms.filter(
+        (r) => r.isActive !== false && r.housekeepingStatus === 'available'
+      ).length;
+      const occupiedRooms = matchingRooms.filter(
+        (r) => r.isActive !== false && r.housekeepingStatus === 'occupied'
+      ).length;
+      const maintenanceRooms = matchingRooms.filter(
+        (r) => r.isActive !== false && r.housekeepingStatus === 'maintenance'
+      ).length;
+      const occupancyPercentage = activeRooms > 0 ? Math.round((occupiedRooms / activeRooms) * 100) : 0;
+
+      return {
+        roomTypeId: rtId,
+        name: rt.name,
+        category: rt.category,
+        basePrice: rt.basePrice,
+        active: rt.active !== false,
+        totalRooms,
+        activeRooms,
+        availableRooms,
+        occupiedRooms,
+        maintenanceRooms,
+        inactiveRooms,
+        occupancyPercentage,
+      };
+    });
+
     res.json({
       activeResortId: resortId || null,
       resorts,
@@ -99,6 +151,109 @@ router.get(
       roomTypes,
       rooms,
       pricingRules,
+      categoryInventorySummary,
+    });
+  })
+);
+
+router.get(
+  '/availability-heatmap',
+  asyncHandler(async (req, res) => {
+    const requestedResortId = req.query.resortId as string | undefined;
+    if (
+      req.user?.role !== 'admin' &&
+      requestedResortId &&
+      req.user?.assignedResortId &&
+      requestedResortId !== req.user.assignedResortId
+    ) {
+      throw new AppError(403, 'You can only view availability for your assigned resort');
+    }
+    const resortId = getScopedResortId(req, requestedResortId);
+    if (!resortId) {
+      return res.json({ startDate: '', days: 14, dates: [], categories: [] });
+    }
+
+    const daysParam = Number(req.query.days ?? 14);
+    if (!Number.isInteger(daysParam) || daysParam < 1 || daysParam > 31) {
+      throw new AppError(400, 'days must be an integer between 1 and 31');
+    }
+
+    const startStr = (req.query.startDate as string | undefined) || new Date().toISOString().slice(0, 10);
+    const windowStart = new Date(`${startStr}T00:00:00.000Z`);
+    if (Number.isNaN(windowStart.getTime())) {
+      throw new AppError(400, 'Invalid startDate format. Use YYYY-MM-DD.');
+    }
+
+    const windowEnd = new Date(windowStart);
+    windowEnd.setUTCDate(windowEnd.getUTCDate() + daysParam);
+
+    const [roomTypes, rooms, bookings] = await Promise.all([
+      RoomType.find({ resortId }).sort({ basePrice: 1 }).lean(),
+      Room.find({ resortId }).select('roomTypeId isActive housekeepingStatus').lean(),
+      Booking.find({
+        resortId,
+        status: { $in: ['pending', 'confirmed', 'checked_in'] },
+        checkIn: { $lt: windowEnd },
+        checkOut: { $gt: windowStart },
+      })
+        .select('roomTypeId checkIn checkOut')
+        .lean(),
+    ]);
+
+    const dates: string[] = [];
+    for (let i = 0; i < daysParam; i++) {
+      const d = new Date(windowStart);
+      d.setUTCDate(d.getUTCDate() + i);
+      dates.push(d.toISOString().slice(0, 10));
+    }
+
+    const categories = roomTypes.map((rt) => {
+      const rtId = rt._id.toString();
+      const rtRooms = rooms.filter((r) => r.roomTypeId.toString() === rtId);
+      const totalRooms = rtRooms.length;
+      const outOfServiceRooms = rtRooms.filter(
+        (r) => r.isActive === false || r.housekeepingStatus === 'maintenance'
+      ).length;
+      const sellableRooms = Math.max(0, totalRooms - outOfServiceRooms);
+      const rtBookings = bookings.filter((b) => b.roomTypeId.toString() === rtId);
+
+      const daily = dates.map((dateStr) => {
+        const dayStart = new Date(`${dateStr}T00:00:00.000Z`);
+        const dayEnd = new Date(dayStart);
+        dayEnd.setUTCDate(dayEnd.getUTCDate() + 1);
+
+        const bookedRooms = rtBookings.filter(
+          (b) => new Date(b.checkIn) < dayEnd && new Date(b.checkOut) > dayStart
+        ).length;
+        const availableRooms = Math.max(0, sellableRooms - bookedRooms);
+        const availabilityPercentage =
+          sellableRooms > 0 ? Math.round((availableRooms / sellableRooms) * 100) : 0;
+
+        return {
+          date: dateStr,
+          totalRooms,
+          sellableRooms,
+          bookedRooms,
+          outOfServiceRooms,
+          availableRooms,
+          availabilityPercentage,
+        };
+      });
+
+      return {
+        roomTypeId: rtId,
+        name: rt.name,
+        category: rt.category,
+        basePrice: rt.basePrice,
+        daily,
+      };
+    });
+
+    res.json({
+      startDate: startStr,
+      days: daysParam,
+      dates,
+      categories,
     });
   })
 );
@@ -339,7 +494,61 @@ router.post(
   '/rooms',
   validateBody(createRoomSchema),
   asyncHandler(async (req, res) => {
-    const room = await Room.create(req.body);
+    const isAdmin = req.user?.role === 'admin';
+    const assignedResortId = req.user?.assignedResortId;
+
+    if (!isAdmin) {
+      if (!assignedResortId) {
+        throw new AppError(403, 'No resort assigned to this manager account');
+      }
+      if (req.body.resortId && req.body.resortId !== assignedResortId) {
+        throw new AppError(403, 'You can only add rooms to your assigned resort');
+      }
+    }
+
+    const targetResortId = isAdmin ? req.body.resortId : assignedResortId;
+    if (!targetResortId) {
+      throw new AppError(400, 'resortId is required');
+    }
+
+    const roomType = await RoomType.findOne({
+      _id: req.body.roomTypeId,
+      resortId: targetResortId,
+    })
+      .select('_id')
+      .lean();
+    if (!roomType) {
+      throw new AppError(400, 'Selected room category does not belong to this resort');
+    }
+
+    const escapedNum = req.body.roomNumber.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const duplicate = await Room.findOne({
+      resortId: targetResortId,
+      roomNumber: { $regex: new RegExp(`^${escapedNum}$`, 'i') },
+    })
+      .select('_id')
+      .lean();
+    if (duplicate) {
+      throw new AppError(409, `Room number "${req.body.roomNumber}" already exists in this resort`);
+    }
+
+    const room = await Room.create({
+      resortId: targetResortId,
+      roomTypeId: req.body.roomTypeId,
+      roomNumber: req.body.roomNumber,
+      floor: req.body.floor ?? 1,
+      housekeepingStatus: req.body.housekeepingStatus ?? 'available',
+      isActive: req.body.isActive ?? true,
+      notes: req.body.notes ?? '',
+    });
+
+    await recordAudit({
+      req,
+      action: 'ROOM_CREATED',
+      entityType: 'Room',
+      entityId: room._id.toString(),
+      details: `Room ${room.roomNumber} (Floor ${room.floor})`,
+    });
     await recordAudit({
       req,
       action: 'ROOM_UNIT_ADDED',
@@ -348,6 +557,99 @@ router.post(
       details: `Added unit ${room.roomNumber}`,
     });
     res.status(201).json({ room });
+  })
+);
+
+const updateRoomSchema = z.object({
+  roomNumber: z.string().trim().min(1).max(20).optional(),
+  floor: z.number().int().min(1).max(50).optional(),
+  roomTypeId: z.string().min(1).optional(),
+  housekeepingStatus: z
+    .enum(['available', 'occupied', 'dirty', 'cleaning', 'maintenance'])
+    .optional(),
+  isActive: z.boolean().optional(),
+  notes: z.string().trim().max(300).optional(),
+});
+
+router.patch(
+  '/rooms/:id',
+  validateBody(updateRoomSchema),
+  asyncHandler(async (req, res) => {
+    const existing = await Room.findById(req.params.id);
+    if (!existing) throw new AppError(404, 'Room not found.');
+
+    const isAdmin = req.user?.role === 'admin';
+    if (!isAdmin) {
+      if (!req.user?.assignedResortId || existing.resortId.toString() !== req.user.assignedResortId) {
+        throw new AppError(403, 'You can only edit rooms in your assigned resort');
+      }
+    }
+
+    if (req.body.roomTypeId) {
+      const roomType = await RoomType.findOne({
+        _id: req.body.roomTypeId,
+        resortId: existing.resortId,
+      })
+        .select('_id')
+        .lean();
+      if (!roomType) {
+        throw new AppError(400, 'Selected room category does not belong to this resort');
+      }
+    }
+
+    if (req.body.roomNumber) {
+      const escapedNum = req.body.roomNumber.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const duplicate = await Room.findOne({
+        _id: { $ne: existing._id },
+        resortId: existing.resortId,
+        roomNumber: { $regex: new RegExp(`^${escapedNum}$`, 'i') },
+      })
+        .select('_id')
+        .lean();
+      if (duplicate) {
+        throw new AppError(409, `Room number "${req.body.roomNumber}" already exists in this resort`);
+      }
+    }
+
+    const changingCategory =
+      req.body.roomTypeId && req.body.roomTypeId !== existing.roomTypeId.toString();
+    const deactivating = req.body.isActive === false;
+    const settingMaintenance = req.body.housekeepingStatus === 'maintenance';
+
+    if (changingCategory || deactivating || settingMaintenance) {
+      const conflictingBooking = await Booking.findOne({
+        assignedRoomId: existing._id,
+        $or: [
+          { status: 'checked_in' },
+          { status: 'confirmed', checkOut: { $gte: new Date() } },
+        ],
+      })
+        .select('_id bookingCode status')
+        .lean();
+
+      if (conflictingBooking) {
+        throw new AppError(
+          409,
+          `Cannot change category or deactivate room while booking ${conflictingBooking.bookingCode} is active or upcoming`
+        );
+      }
+    }
+
+    const room = await Room.findByIdAndUpdate(req.params.id, req.body, {
+      new: true,
+      runValidators: true,
+    });
+    if (!room) throw new AppError(404, 'Room not found.');
+
+    await recordAudit({
+      req,
+      action: 'ROOM_UPDATED',
+      entityType: 'Room',
+      entityId: room._id.toString(),
+      details: `Updated Room ${room.roomNumber} (Floor ${room.floor})`,
+    });
+
+    res.json({ room });
   })
 );
 

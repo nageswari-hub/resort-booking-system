@@ -624,6 +624,143 @@ describe('Resort Booking Platform API', () => {
       ]);
     });
 
+    const pendingEarly = (bookingCode = 'AUR-77102B') => Booking.findOneAndUpdate(
+      { bookingCode }, { requestedArrivalTime: '10:30', earlyCheckInStatus: 'pending' }, { new: true }
+    ).orFail();
+    const decide = (id: string, decision = 'approved', token = staffToken) =>
+      request(app).patch(`/api/staff/bookings/${id}/early-check-in`)
+        .set('Authorization', `Bearer ${token}`).send({ decision });
+
+    it('accepts only early times at booking and starts the request pending', async () => {
+      const source = await Booking.findOne({ bookingCode: 'AUR-77102B' }).orFail();
+      const create = (requestedArrivalTime: string) => request(app).post('/api/bookings')
+        .set('Authorization', `Bearer ${guestToken}`).send({
+          resortId: source.resortId, roomTypeId: source.roomTypeId, guestsCount: 1,
+          checkIn: '2028-05-12', checkOut: '2028-05-14', requestedArrivalTime,
+        });
+      await create('14:00').expect(400);
+      await create('09:65').expect(400);
+      const res = await create('10:30').expect(201);
+      expect(res.body.booking).toMatchObject({ requestedArrivalTime: '10:30', earlyCheckInStatus: 'pending' });
+    });
+
+    it('approves once without checking in or occupying the room', async () => {
+      const booking = await pendingEarly();
+      const room = await Room.findByIdAndUpdate(booking.roomId, { housekeepingStatus: 'available' }).orFail();
+      try {
+        const approved = await decide(booking.id).expect(200);
+        expect(approved.body.booking).toMatchObject({ status: 'confirmed', earlyCheckInStatus: 'approved' });
+        expect((await Booking.findById(booking.id))?.checkedInAt).toBeNull();
+        expect((await Room.findById(room.id))?.housekeepingStatus).toBe('available');
+        await decide(booking.id, 'rejected').expect(409);
+      } finally {
+        await Room.updateOne({ _id: room.id }, { housekeepingStatus: room.housekeepingStatus });
+      }
+    });
+
+    it('blocks approval for a dirty room but allows rejection', async () => {
+      const booking = await pendingEarly();
+      const room = await Room.findByIdAndUpdate(booking.roomId, { housekeepingStatus: 'dirty' }).orFail();
+      try {
+        await decide(booking.id).expect(409);
+        const rejected = await decide(booking.id, 'rejected').expect(200);
+        expect(rejected.body.booking).toMatchObject({ status: 'confirmed', earlyCheckInStatus: 'rejected' });
+      } finally {
+        await Room.updateOne({ _id: room.id }, { housekeepingStatus: room.housekeepingStatus });
+      }
+    });
+
+    it('limits early decisions to authorized users and pending confirmed stays at their resort', async () => {
+      const own = await pendingEarly();
+      const other = await pendingEarly('AUR-55210D');
+      const inHouse = await pendingEarly('AUR-90421A');
+      const res = await request(app).get('/api/staff/overview').set('Authorization', `Bearer ${staffToken}`).expect(200);
+      expect(res.body.earlyCheckIns).toEqual([expect.objectContaining({ _id: own.id, requestedArrivalTime: '10:30' })]);
+      await decide(own.id, 'approved', guestToken).expect(403);
+      await decide(other.id).expect(404);
+      await decide(other.id, 'rejected').expect(404);
+      await decide(inHouse.id).expect(409);
+      await Booking.updateOne({ _id: own.id }, { checkIn: new Date(Date.now() - 86400000) });
+      await decide(own.id).expect(409);
+    });
+
+    it('persists fulfillment and reopens edited guest requests without fulfilling stale text', async () => {
+      const overview = () => request(app).get('/api/staff/overview?search=unrelated')
+        .set('Authorization', `Bearer ${staffToken}`).expect(200);
+      const requests = (await overview()).body.specialRequests;
+      expect(requests).toHaveLength(2);
+      const item = requests.find((r: { bookingCode: string }) => r.bookingCode === 'AUR-77102B');
+      expect(item.guestId.fullName).toBeTruthy();
+      expect(item.specialRequestsFulfilled).toBe(false);
+      const fulfill = () => request(app).patch(`/api/staff/bookings/${item._id}/fulfill-request`)
+        .set('Authorization', `Bearer ${staffToken}`).send({ specialRequests: item.specialRequests });
+      await fulfill().expect(200);
+      expect((await overview()).body.specialRequests).toContainEqual(
+        expect.objectContaining({ _id: item._id, specialRequestsFulfilled: true })
+      );
+      await fulfill().expect(409);
+      await request(app).patch(`/api/bookings/${item._id}`).set('Authorization', `Bearer ${guestToken}`)
+        .send({ specialRequests: 'Extra towels' }).expect(200);
+      await fulfill().expect(409);
+      expect(await Booking.findById(item._id)).toMatchObject({
+        specialRequests: 'Extra towels', specialRequestsFulfilled: false,
+      });
+    });
+
+    it('hides inactive, blank and outside requests and blocks unauthorized fulfillment', async () => {
+      const note = { specialRequests: 'Extra pillows' };
+      const outside = await Booking.findOneAndUpdate({ bookingCode: 'AUR-55210D' }, note).orFail();
+      await Booking.updateOne({ bookingCode: 'AUR-31984E' }, note);
+      await Booking.updateOne({ bookingCode: 'AUR-77102B' }, { specialRequests: '  ' });
+      const { body } = await request(app).get('/api/staff/overview')
+        .set('Authorization', `Bearer ${staffToken}`).expect(200);
+      expect(body.specialRequests).toEqual([expect.objectContaining({ bookingCode: 'AUR-90421A' })]);
+      await request(app).patch(`/api/staff/bookings/${outside.id}/fulfill-request`)
+        .set('Authorization', `Bearer ${staffToken}`).send(note).expect(409);
+      const own = body.specialRequests[0];
+      await request(app).patch(`/api/staff/bookings/${own._id}/fulfill-request`)
+        .set('Authorization', `Bearer ${guestToken}`).send({ specialRequests: own.specialRequests }).expect(403);
+      expect(await Booking.countDocuments({ specialRequestsFulfilled: true })).toBe(0);
+    });
+
+    it('returns guest contacts for assigned staff in all three booking lists', async () => {
+      const { body } = await request(app).get('/api/staff/overview')
+        .set('Authorization', `Bearer ${staffToken}`).expect(200);
+      for (const list of [body.bookings, body.upcomingArrivals, body.upcomingDepartures]) {
+        expect(list.length).toBeGreaterThan(0);
+        for (const booking of list) {
+          expect(booking.guestId).toMatchObject({ email: 'guest@aurelia.com', phone: '+1 415 555 0192' });
+          expect(booking.guestId).not.toHaveProperty('passwordHash');
+        }
+      }
+      expect(body.specialRequests[0].guestId).not.toHaveProperty('phone');
+    });
+
+    it('withholds booking contacts from anonymous, guest and unassigned staff sessions', async () => {
+      const User = mongoose.model('User');
+      const staff = await User.findOne({ email: 'staff@aurelia.com' }).orFail();
+      const booking = await Booking.findOne({ bookingCode: 'AUR-77102B' }).orFail();
+      const inHouse = await Booking.findOne({ bookingCode: 'AUR-90421A' }).orFail();
+      const overview = () => request(app).get('/api/staff/overview');
+      const auth = `Bearer ${staffToken}`;
+      try {
+        await User.updateOne({ _id: staff._id }, { assignedResortId: null });
+        const responses = [
+          await overview().expect(401),
+          await overview().set('Authorization', `Bearer ${guestToken}`).expect(403),
+          await overview().query({ resortId: booking.resortId.toString() }).set('Authorization', auth).expect(403),
+          await request(app).post(`/api/staff/bookings/${booking.id}/check-in`).set('Authorization', auth).expect(403),
+          await request(app).post(`/api/staff/bookings/${inHouse.id}/check-out`).set('Authorization', auth).expect(403),
+        ];
+        for (const response of responses) {
+          expect(response.text).not.toContain('guest@aurelia.com');
+          expect(response.text).not.toContain('+1 415 555 0192');
+        }
+      } finally {
+        await User.updateOne({ _id: staff._id }, { assignedResortId: staff.assignedResortId });
+      }
+    });
+
     it('provides matching booking details in the queue and both upcoming lists', async () => {
       const { body } = await request(app).get('/api/staff/overview')
         .set('Authorization', `Bearer ${staffToken}`).expect(200);
@@ -1491,6 +1628,59 @@ describe('Resort Booking Platform API', () => {
   });
 
   describe('Staff Dashboard Housekeeping Filters', () => {
+    it('combines ready status, type, minimum capacity and floor within the assigned resort', async () => {
+      const overview = (query = {}) => request(app).get('/api/staff/overview')
+        .set('Authorization', `Bearer ${staffToken}`).query(query).expect(200);
+      const { body: all } = await overview();
+      type Unit = { housekeepingStatus: string; floor: number; roomTypeId: { _id: string; maxGuests: number } };
+      const ready = all.rooms.filter((room: Unit) => room.housekeepingStatus === 'available');
+      expect(ready.length).toBeGreaterThan(0);
+      const { floor, roomTypeId } = ready[0];
+      const filters = { roomStatus: 'available', roomFloor: floor, roomType: roomTypeId._id };
+      const { body } = await overview({ ...filters, roomGuests: roomTypeId.maxGuests });
+      expect(body.rooms).toEqual(ready.filter((room: Unit) =>
+        room.floor === floor && room.roomTypeId._id === roomTypeId._id));
+      const empty = await overview({ ...filters, roomGuests: roomTypeId.maxGuests + 1 });
+      expect(empty.body.rooms).toEqual([]);
+      expect(empty.body.roomOptions).toEqual(all.roomOptions);
+      expect((await overview()).body.rooms).toEqual(all.rooms);
+    });
+
+    it('includes larger rooms and excludes every non-ready status', async () => {
+      const res = await request(app).get('/api/staff/overview')
+        .query({ roomGuests: 1, roomStatus: 'available' })
+        .set('Authorization', `Bearer ${staffToken}`).expect(200);
+      expect(res.body.rooms).toHaveLength(res.body.occupancy.available);
+      for (const room of res.body.rooms) {
+        expect(room.housekeepingStatus).toBe('available');
+        expect(room.roomTypeId.maxGuests).toBeGreaterThanOrEqual(1);
+        expect(room.resortId._id).toBe(res.body.activeResortId);
+      }
+    });
+
+    it('counts active rooms across the assigned resort before applying housekeeping filters', async () => {
+      const { body } = await request(app).get('/api/staff/overview')
+        .query({ roomFloor: '99', roomStatus: 'available' })
+        .set('Authorization', `Bearer ${staffToken}`).expect(200);
+      expect(body.rooms).toHaveLength(0);
+      const rooms = await Room.find({ resortId: body.activeResortId, isActive: true }).lean();
+      expect(rooms.length).toBeGreaterThan(0);
+      expect(body.occupancy.total).toBe(rooms.length);
+      for (const status of ['occupied', 'available', 'dirty', 'cleaning', 'maintenance']) {
+        expect(body.occupancy[status]).toBe(rooms.filter(room => room.housekeepingStatus === status).length);
+      }
+      expect(body.occupancy.percentage).toBe(Math.round(body.occupancy.occupied * 100 / rooms.length));
+    });
+
+    it('reports zero occupancy for a scope with no rooms', async () => {
+      const { body } = await request(app).get('/api/staff/overview')
+        .query({ resortId: new mongoose.Types.ObjectId().toString() })
+        .set('Authorization', `Bearer ${adminToken}`).expect(200);
+      expect(body.occupancy).toEqual({
+        total: 0, occupied: 0, available: 0, dirty: 0, cleaning: 0, maintenance: 0, percentage: 0,
+      });
+    });
+
     it('filters rooms by housekeeping status', async () => {
       const res = await request(app)
         .get('/api/staff/overview')

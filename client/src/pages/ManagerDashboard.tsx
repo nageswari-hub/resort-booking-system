@@ -16,11 +16,27 @@ import {
 import { DashboardShell } from '../components/DashboardShell';
 import { AmenitiesSelector, getAmenityIcon } from '../components/AmenitiesSelector';
 import { ManagerSidebar, SidebarItem } from '../components/ManagerSidebar';
+import { AvailabilityHeatmap } from '../components/AvailabilityHeatmap';
 import { KpiCard } from '../components/KpiCard';
 import { StatusBadge } from '../components/StatusBadge';
 import { apiRequest } from '../lib/api';
 import { formatCurrencyExact, formatDateShort, toDateInputValue } from '../lib/format';
 import { PricingRuleItem, RoomType, RoomUnit } from '../types';
+
+interface CategoryInventoryItem {
+  roomTypeId: string;
+  name: string;
+  category: 'suite' | 'villa' | 'cabana' | 'penthouse';
+  basePrice: number;
+  active: boolean;
+  totalRooms: number;
+  activeRooms: number;
+  availableRooms: number;
+  occupiedRooms: number;
+  maintenanceRooms: number;
+  inactiveRooms: number;
+  occupancyPercentage: number;
+}
 
 interface ManagerResponse {
   activeResortId: string | null;
@@ -45,6 +61,7 @@ interface ManagerResponse {
   roomTypes: RoomType[];
   rooms: RoomUnit[];
   pricingRules: PricingRuleItem[];
+  categoryInventorySummary?: CategoryInventoryItem[];
 }
 
 export function ManagerDashboard() {
@@ -52,6 +69,8 @@ export function ManagerDashboard() {
   const [selectedResortId, setSelectedResortId] = useState('');
   const [loading, setLoading] = useState(true);
   const [activeNavId, setActiveNavId] = useState('dashboard');
+  const [inventorySearch, setInventorySearch] = useState('');
+  const [inventoryFilterType, setInventoryFilterType] = useState<string>('all');
 
   const handleSidebarSelect = (item: SidebarItem) => {
     setActiveNavId(item.id);
@@ -74,6 +93,12 @@ export function ManagerDashboard() {
   const [newRoomNum, setNewRoomNum] = useState('');
   const [newRoomTypeId, setNewRoomTypeId] = useState('');
   const [newRoomFloor, setNewRoomFloor] = useState('2');
+  const [newRoomStatus, setNewRoomStatus] = useState<'available' | 'occupied' | 'dirty' | 'cleaning' | 'maintenance'>('available');
+  const [newRoomActive, setNewRoomActive] = useState(true);
+  const [newRoomNotes, setNewRoomNotes] = useState('');
+  const [roomSubmitting, setRoomSubmitting] = useState(false);
+  const [roomError, setRoomError] = useState('');
+  const [roomSuccess, setRoomSuccess] = useState('');
 
   // Create room category form
   const [catName, setCatName] = useState('');
@@ -102,6 +127,17 @@ export function ManagerDashboard() {
   const [editSubmitting, setEditSubmitting] = useState(false);
   const [editError, setEditError] = useState('');
   const [editImageLoading, setEditImageLoading] = useState(false);
+
+  // Edit physical room modal
+  const [editingRoom, setEditingRoom] = useState<RoomUnit | null>(null);
+  const [editRoomNumber, setEditRoomNumber] = useState('');
+  const [editRoomFloor, setEditRoomFloor] = useState('1');
+  const [editRoomTypeId, setEditRoomTypeId] = useState('');
+  const [editRoomStatus, setEditRoomStatus] = useState<'available' | 'occupied' | 'dirty' | 'cleaning' | 'maintenance'>('available');
+  const [editRoomActive, setEditRoomActive] = useState(true);
+  const [editRoomNotes, setEditRoomNotes] = useState('');
+  const [editRoomSubmitting, setEditRoomSubmitting] = useState(false);
+  const [editRoomError, setEditRoomError] = useState('');
 
   const loadAnalytics = async (resortId = selectedResortId) => {
     setLoading(true);
@@ -637,11 +673,81 @@ export function ManagerDashboard() {
                 ))}
               </div>
 
-              <form onSubmit={handleAddRoomUnit} className="mt-6 border-t border-stone-200 pt-4">
-                <p className="text-xs font-semibold uppercase tracking-wider text-stone-500">
-                  Add Physical Room Unit
-                </p>
-                <div className="mt-2.5 grid grid-cols-3 gap-2">
+              <form onSubmit={async (e) => {
+                e.preventDefault();
+                setRoomError('');
+                setRoomSuccess('');
+                const targetResort = selectedResortId || data?.resorts[0]?._id;
+                if (!targetResort) {
+                  setRoomError('Please select a resort first.');
+                  return;
+                }
+                const trimmedNum = newRoomNum.trim();
+                const parsedFloor = Number(newRoomFloor);
+                if (!trimmedNum) {
+                  setRoomError('Room number is required.');
+                  return;
+                }
+                if (!newRoomTypeId) {
+                  setRoomError('Please select a room category.');
+                  return;
+                }
+                if (!Number.isInteger(parsedFloor) || parsedFloor < 1 || parsedFloor > 50) {
+                  setRoomError('Floor must be a whole number between 1 and 50.');
+                  return;
+                }
+                setRoomSubmitting(true);
+                try {
+                  await apiRequest('/manager/rooms', {
+                    method: 'POST',
+                    body: JSON.stringify({
+                      resortId: targetResort,
+                      roomTypeId: newRoomTypeId,
+                      roomNumber: trimmedNum,
+                      floor: parsedFloor,
+                      housekeepingStatus: newRoomStatus,
+                      isActive: newRoomActive,
+                      notes: newRoomNotes.trim() || undefined,
+                    }),
+                  });
+                  setNewRoomNum('');
+                  setNewRoomFloor('2');
+                  setNewRoomStatus('available');
+                  setNewRoomActive(true);
+                  setNewRoomNotes('');
+                  setRoomSuccess(`Room "${trimmedNum}" added to inventory.`);
+                  await loadAnalytics(selectedResortId);
+                } catch (err) {
+                  setRoomError(err instanceof Error ? err.message : 'Failed to add room.');
+                } finally {
+                  setRoomSubmitting(false);
+                }
+              }} className="mt-6 border-t border-stone-200 pt-4 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <p className="text-xs font-semibold uppercase tracking-wider text-stone-500">
+                    Add Physical Room Unit
+                  </p>
+                  <label className="inline-flex items-center gap-1.5 text-xs font-medium text-stone-600 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={newRoomActive}
+                      onChange={(e) => setNewRoomActive(e.target.checked)}
+                      className="rounded border-stone-300 text-[#0F2926] focus:ring-[#0F2926]"
+                    />
+                    Active
+                  </label>
+                </div>
+                {roomError && (
+                  <div className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+                    {roomError}
+                  </div>
+                )}
+                {roomSuccess && (
+                  <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-700">
+                    {roomSuccess}
+                  </div>
+                )}
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                   <select
                     value={newRoomTypeId}
                     onChange={(e) => setNewRoomTypeId(e.target.value)}
@@ -661,21 +767,64 @@ export function ManagerDashboard() {
                     placeholder="Unit # (e.g. 108)"
                     className="rounded-xl border border-stone-300 px-3 py-2 text-xs"
                   />
-                  <div className="flex gap-1.5">
-                    <input
-                      type="number"
-                      min={1}
-                      value={newRoomFloor}
-                      onChange={(e) => setNewRoomFloor(e.target.value)}
-                      className="w-16 rounded-xl border border-stone-300 px-2 py-2 text-xs"
-                    />
-                    <button
-                      type="submit"
-                      className="flex-1 rounded-xl bg-[#0F2926] px-3 py-2 text-xs font-semibold text-white hover:bg-[#173D38] cursor-pointer"
-                    >
-                      Add
-                    </button>
-                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <input
+                    type="number"
+                    min={1}
+                    max={50}
+                    required
+                    value={newRoomFloor}
+                    onChange={(e) => setNewRoomFloor(e.target.value)}
+                    placeholder="Floor"
+                    className="rounded-xl border border-stone-300 px-3 py-2 text-xs"
+                  />
+                  <select
+                    value={newRoomStatus}
+                    onChange={(e) =>
+                      setNewRoomStatus(
+                        e.target.value as 'available' | 'occupied' | 'dirty' | 'cleaning' | 'maintenance'
+                      )
+                    }
+                    className="rounded-xl border border-stone-300 px-2.5 py-2 text-xs"
+                  >
+                    <option value="available">Available</option>
+                    <option value="occupied">Occupied</option>
+                    <option value="dirty">Dirty</option>
+                    <option value="cleaning">Cleaning</option>
+                    <option value="maintenance">Maintenance</option>
+                  </select>
+                </div>
+                <input
+                  type="text"
+                  value={newRoomNotes}
+                  onChange={(e) => setNewRoomNotes(e.target.value)}
+                  placeholder="Room notes / description (optional)"
+                  className="w-full rounded-xl border border-stone-300 px-3 py-2 text-xs"
+                />
+                <div className="flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNewRoomNum('');
+                      setNewRoomFloor('2');
+                      setNewRoomStatus('available');
+                      setNewRoomActive(true);
+                      setNewRoomNotes('');
+                      setRoomError('');
+                      setRoomSuccess('');
+                    }}
+                    className="rounded-full border border-stone-300 px-3 py-1.5 text-xs font-semibold text-stone-600 hover:bg-stone-100 cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={roomSubmitting}
+                    className="rounded-full bg-[#0F2926] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#173D38] disabled:opacity-50 cursor-pointer"
+                  >
+                    {roomSubmitting ? 'Saving...' : 'Save Room'}
+                  </button>
                 </div>
               </form>
 
@@ -915,6 +1064,160 @@ export function ManagerDashboard() {
               </div>
             </div>
           </div>
+
+          <AvailabilityHeatmap resortId={selectedResortId || data?.activeResortId || undefined} />
+
+          {/* Category Inventory Summary */}
+          <div id="room-inventory" className="mt-6 rounded-3xl border border-stone-200 bg-white p-6 shadow-xs">
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div>
+                <h2 className="font-serif-display text-xl font-bold text-[#0F2926]">
+                  Category Inventory Summary
+                </h2>
+                <p className="text-xs text-stone-500">
+                  Real-time room counts, availability, maintenance, and occupancy by category.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="text"
+                  value={inventorySearch}
+                  onChange={(e) => setInventorySearch(e.target.value)}
+                  placeholder="Search category..."
+                  className="rounded-xl border border-stone-300 px-3 py-1.5 text-xs"
+                />
+                <select
+                  value={inventoryFilterType}
+                  onChange={(e) => setInventoryFilterType(e.target.value)}
+                  className="rounded-xl border border-stone-300 px-2.5 py-1.5 text-xs"
+                >
+                  <option value="all">All Types</option>
+                  <option value="suite">Suite</option>
+                  <option value="villa">Villa</option>
+                  <option value="cabana">Cabana</option>
+                  <option value="penthouse">Penthouse</option>
+                </select>
+              </div>
+            </div>
+
+            {(() => {
+              const items = (data?.categoryInventorySummary || []).filter((item) => {
+                const matchesSearch = item.name
+                  .toLowerCase()
+                  .includes(inventorySearch.trim().toLowerCase());
+                const matchesType =
+                  inventoryFilterType === 'all' || item.category === inventoryFilterType;
+                return matchesSearch && matchesType;
+              });
+
+              const totals = items.reduce(
+                (acc, item) => ({
+                  total: acc.total + item.totalRooms,
+                  available: acc.available + item.availableRooms,
+                  occupied: acc.occupied + item.occupiedRooms,
+                  maintenance: acc.maintenance + item.maintenanceRooms,
+                  inactive: acc.inactive + item.inactiveRooms,
+                }),
+                { total: 0, available: 0, occupied: 0, maintenance: 0, inactive: 0 }
+              );
+
+              return (
+                <>
+                  <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-5">
+                    <div className="rounded-2xl border border-stone-200 bg-[#FAF8F5] p-3">
+                      <p className="text-[10px] font-semibold uppercase text-stone-500">Total Rooms</p>
+                      <p className="mt-1 text-lg font-bold text-[#0F2926]">{totals.total}</p>
+                    </div>
+                    <div className="rounded-2xl border border-emerald-200 bg-emerald-50/60 p-3">
+                      <p className="text-[10px] font-semibold uppercase text-emerald-700">Available</p>
+                      <p className="mt-1 text-lg font-bold text-emerald-900">{totals.available}</p>
+                    </div>
+                    <div className="rounded-2xl border border-amber-200 bg-amber-50/60 p-3">
+                      <p className="text-[10px] font-semibold uppercase text-amber-700">Occupied</p>
+                      <p className="mt-1 text-lg font-bold text-amber-900">{totals.occupied}</p>
+                    </div>
+                    <div className="rounded-2xl border border-rose-200 bg-rose-50/60 p-3">
+                      <p className="text-[10px] font-semibold uppercase text-rose-700">Maintenance</p>
+                      <p className="mt-1 text-lg font-bold text-rose-900">{totals.maintenance}</p>
+                    </div>
+                    <div className="rounded-2xl border border-stone-200 bg-stone-100/80 p-3">
+                      <p className="text-[10px] font-semibold uppercase text-stone-500">Inactive</p>
+                      <p className="mt-1 text-lg font-bold text-stone-700">{totals.inactive}</p>
+                    </div>
+                  </div>
+
+                  {items.length === 0 ? (
+                    <div className="mt-4 rounded-2xl border border-dashed border-stone-300 bg-[#FAF8F5] p-6 text-center text-xs text-stone-500">
+                      No room categories match your current search or filter.
+                    </div>
+                  ) : (
+                    <div className="mt-4 overflow-x-auto">
+                      <table className="w-full text-left text-xs">
+                        <thead>
+                          <tr className="border-b border-stone-200 text-[10px] font-semibold uppercase tracking-wider text-stone-500">
+                            <th className="py-2.5 pr-3">Category</th>
+                            <th className="py-2.5 px-2">Base Price</th>
+                            <th className="py-2.5 px-2 text-center">Total</th>
+                            <th className="py-2.5 px-2 text-center">Active</th>
+                            <th className="py-2.5 px-2 text-center">Available</th>
+                            <th className="py-2.5 px-2 text-center">Occupied</th>
+                            <th className="py-2.5 px-2 text-center">Maint.</th>
+                            <th className="py-2.5 px-2 text-center">Inactive</th>
+                            <th className="py-2.5 px-2 text-center">Occupancy</th>
+                            <th className="py-2.5 pl-2 text-right">Details</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-stone-100">
+                          {items.map((item) => {
+                            const matchedRt = data?.roomTypes.find((rt) => rt._id === item.roomTypeId);
+                            return (
+                              <tr key={item.roomTypeId} className="hover:bg-[#FAF8F5]">
+                                <td className="py-2.5 pr-3">
+                                  <p className="font-semibold text-[#0F2926]">{item.name}</p>
+                                  <p className="text-[11px] capitalize text-stone-500">{item.category}</p>
+                                </td>
+                                <td className="py-2.5 px-2 font-semibold text-[#0F2926]">
+                                  {formatCurrencyExact(item.basePrice)}
+                                </td>
+                                <td className="py-2.5 px-2 text-center font-medium">{item.totalRooms}</td>
+                                <td className="py-2.5 px-2 text-center">{item.activeRooms}</td>
+                                <td className="py-2.5 px-2 text-center text-emerald-700 font-semibold">
+                                  {item.availableRooms}
+                                </td>
+                                <td className="py-2.5 px-2 text-center text-amber-700 font-semibold">
+                                  {item.occupiedRooms}
+                                </td>
+                                <td className="py-2.5 px-2 text-center text-rose-700">
+                                  {item.maintenanceRooms}
+                                </td>
+                                <td className="py-2.5 px-2 text-center text-stone-500">
+                                  {item.inactiveRooms}
+                                </td>
+                                <td className="py-2.5 px-2 text-center font-semibold text-[#0F2926]">
+                                  {item.occupancyPercentage}%
+                                </td>
+                                <td className="py-2.5 pl-2 text-right">
+                                  {matchedRt && (
+                                    <button
+                                      type="button"
+                                      onClick={() => openEditModal(matchedRt)}
+                                      className="rounded-full border border-stone-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-[#0F2926] hover:bg-stone-100 cursor-pointer"
+                                    >
+                                      Details
+                                    </button>
+                                  )}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </>
+              );
+            })()}
+          </div>
         </>
       )}
         </div>
@@ -1088,6 +1391,203 @@ export function ManagerDashboard() {
                   className="rounded-full bg-[#0F2926] px-5 py-2 text-xs font-semibold text-white hover:bg-[#173D38] disabled:opacity-50 cursor-pointer"
                 >
                   {editSubmitting ? 'Saving...' : 'Save Changes'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {editingRoom && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div className="w-full max-w-md rounded-3xl border border-stone-200 bg-white p-6 shadow-xl">
+            <div className="flex items-center justify-between border-b border-stone-200 pb-3">
+              <h3 className="font-serif-display text-xl font-bold text-[#0F2926]">
+                Edit Room {editingRoom.roomNumber}
+              </h3>
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingRoom(null);
+                  setEditRoomError('');
+                }}
+                className="rounded-full p-1 text-stone-500 hover:bg-stone-100 cursor-pointer"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                setEditRoomError('');
+                const trimmedNum = editRoomNumber.trim();
+                const parsedFloor = Number(editRoomFloor);
+                if (!trimmedNum) {
+                  setEditRoomError('Room number is required.');
+                  return;
+                }
+                if (!editRoomTypeId) {
+                  setEditRoomError('Room category is required.');
+                  return;
+                }
+                if (!Number.isInteger(parsedFloor) || parsedFloor < 1 || parsedFloor > 50) {
+                  setEditRoomError('Floor must be a whole number between 1 and 50.');
+                  return;
+                }
+
+                const origTypeId =
+                  typeof editingRoom.roomTypeId === 'object' && editingRoom.roomTypeId !== null
+                    ? editingRoom.roomTypeId._id
+                    : editingRoom.roomTypeId;
+                const importantChange =
+                  editRoomTypeId !== origTypeId ||
+                  (editingRoom.isActive !== false && !editRoomActive);
+                if (
+                  importantChange &&
+                  !window.confirm(
+                    'Changing room category or deactivating this room may affect availability. Continue?'
+                  )
+                ) {
+                  return;
+                }
+
+                setEditRoomSubmitting(true);
+                try {
+                  await apiRequest(`/manager/rooms/${editingRoom._id}`, {
+                    method: 'PATCH',
+                    body: JSON.stringify({
+                      roomNumber: trimmedNum,
+                      floor: parsedFloor,
+                      roomTypeId: editRoomTypeId,
+                      housekeepingStatus: editRoomStatus,
+                      isActive: editRoomActive,
+                      notes: editRoomNotes.trim(),
+                    }),
+                  });
+                  setRoomSuccess(`Room "${trimmedNum}" updated.`);
+                  setEditingRoom(null);
+                  await loadAnalytics(selectedResortId);
+                } catch (err) {
+                  setEditRoomError(err instanceof Error ? err.message : 'Failed to update room.');
+                } finally {
+                  setEditRoomSubmitting(false);
+                }
+              }}
+              className="mt-4 space-y-3"
+            >
+              {editRoomError && (
+                <div className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+                  {editRoomError}
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-[10px] font-semibold uppercase text-stone-500">
+                    Room Number
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={editRoomNumber}
+                    onChange={(e) => setEditRoomNumber(e.target.value)}
+                    className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-semibold uppercase text-stone-500">
+                    Floor (1-50)
+                  </label>
+                  <input
+                    type="number"
+                    required
+                    min={1}
+                    max={50}
+                    value={editRoomFloor}
+                    onChange={(e) => setEditRoomFloor(e.target.value)}
+                    className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2 text-xs"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[10px] font-semibold uppercase text-stone-500">
+                  Room Category
+                </label>
+                <select
+                  value={editRoomTypeId}
+                  onChange={(e) => setEditRoomTypeId(e.target.value)}
+                  className="mt-1 w-full rounded-xl border border-stone-300 px-2.5 py-2 text-xs"
+                >
+                  {data?.roomTypes.map((rt) => (
+                    <option key={rt._id} value={rt._id}>
+                      {rt.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-[10px] font-semibold uppercase text-stone-500">
+                  Room Status
+                </label>
+                <select
+                  value={editRoomStatus}
+                  onChange={(e) =>
+                    setEditRoomStatus(
+                      e.target.value as 'available' | 'occupied' | 'dirty' | 'cleaning' | 'maintenance'
+                    )
+                  }
+                  className="mt-1 w-full rounded-xl border border-stone-300 px-2.5 py-2 text-xs"
+                >
+                  <option value="available">Available</option>
+                  <option value="occupied">Occupied</option>
+                  <option value="dirty">Dirty</option>
+                  <option value="cleaning">Cleaning</option>
+                  <option value="maintenance">Maintenance</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-[10px] font-semibold uppercase text-stone-500">
+                  Notes / Description
+                </label>
+                <input
+                  type="text"
+                  value={editRoomNotes}
+                  onChange={(e) => setEditRoomNotes(e.target.value)}
+                  className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2 text-xs"
+                />
+              </div>
+
+              <label className="inline-flex items-center gap-2 text-xs font-medium text-stone-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={editRoomActive}
+                  onChange={(e) => setEditRoomActive(e.target.checked)}
+                  className="rounded border-stone-300 text-[#0F2926] focus:ring-[#0F2926]"
+                />
+                Active (available for guest bookings)
+              </label>
+
+              <div className="flex items-center justify-end gap-2 border-t border-stone-200 pt-4">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingRoom(null);
+                    setEditRoomError('');
+                  }}
+                  className="rounded-full border border-stone-300 px-4 py-2 text-xs font-semibold text-stone-700 hover:bg-stone-100 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={editRoomSubmitting}
+                  className="rounded-full bg-[#0F2926] px-5 py-2 text-xs font-semibold text-white hover:bg-[#173D38] disabled:opacity-50 cursor-pointer"
+                >
+                  {editRoomSubmitting ? 'Saving...' : 'Save Changes'}
                 </button>
               </div>
             </form>
