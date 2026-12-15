@@ -11,6 +11,7 @@ import { validateBody } from '../middleware/validate.js';
 import { recordAudit } from '../services/audit.js';
 
 const router = Router();
+const guestContactFields = 'fullName email phone';
 router.use(requireAuth, requireRole('staff', 'manager', 'admin'));
 
 // Valid room status transitions
@@ -119,7 +120,7 @@ router.get(
     const upcoming = (field: 'checkIn' | 'checkOut', status: string) =>
       Booking.find({ ...resortFilter, status, [field]: { $gte: startOfToday, $lt: endOfWeek } })
         .select('bookingCode guestId roomId roomTypeId guestsCount checkIn checkOut status')
-        .populate('guestId', 'fullName')
+        .populate('guestId', guestContactFields)
         .populate('roomId', 'roomNumber')
         .populate('roomTypeId', 'name')
         .sort({ [field]: 1, bookingCode: 1 })
@@ -138,7 +139,7 @@ router.get(
         .lean(),
       Resort.find({ status: { $ne: 'archived' }, ...(staffScope ? { _id: resortId } : {}) }).select('name location').lean(),
       Booking.find(bookingQuery)
-        .populate('guestId', 'fullName email phone')
+        .populate('guestId', guestContactFields)
         .populate('roomTypeId', 'name category')
         .populate('roomId', 'roomNumber floor housekeepingStatus')
         .populate('resortId', 'name')
@@ -278,7 +279,7 @@ router.post(
   '/bookings/:id/check-in',
   asyncHandler(async (req, res) => {
     const booking = await Booking.findById(req.params.id)
-      .populate('guestId', 'fullName email phone')
+      .populate('guestId', guestContactFields)
       .populate('roomTypeId', 'name category')
       .populate('roomId', 'roomNumber floor housekeepingStatus')
       .populate('resortId', 'name');
@@ -287,7 +288,7 @@ router.post(
     // Enforce resort scope for non-admin users
     const userResortId = req.user?.assignedResortId;
     const bookingResortId = booking.resortId?._id?.toString() || booking.resortId?.toString();
-    if (req.user?.role !== 'admin' && userResortId && bookingResortId !== userResortId) {
+    if (req.user?.role !== 'admin' && (!userResortId || bookingResortId !== userResortId)) {
       throw new AppError(403, 'Cannot check in bookings outside your assigned resort.');
     }
 
@@ -311,7 +312,7 @@ router.post(
 
     // Return populated booking for confirmation dialog details
     const populatedBooking = await Booking.findById(booking._id)
-      .populate('guestId', 'fullName email phone')
+      .populate('guestId', guestContactFields)
       .populate('roomTypeId', 'name category')
       .populate('roomId', 'roomNumber floor housekeepingStatus')
       .populate('resortId', 'name')
@@ -325,7 +326,7 @@ router.post(
   '/bookings/:id/check-out',
   asyncHandler(async (req, res) => {
     const booking = await Booking.findById(req.params.id)
-      .populate('guestId', 'fullName email phone')
+      .populate('guestId', guestContactFields)
       .populate('roomTypeId', 'name category')
       .populate('roomId', 'roomNumber floor housekeepingStatus')
       .populate('resortId', 'name');
@@ -334,7 +335,7 @@ router.post(
     // Enforce resort scope for non-admin users
     const userResortId = req.user?.assignedResortId;
     const bookingResortId = booking.resortId?._id?.toString() || booking.resortId?.toString();
-    if (req.user?.role !== 'admin' && userResortId && bookingResortId !== userResortId) {
+    if (req.user?.role !== 'admin' && (!userResortId || bookingResortId !== userResortId)) {
       throw new AppError(403, 'Cannot check out bookings outside your assigned resort.');
     }
 
@@ -358,7 +359,7 @@ router.post(
 
     // Return populated booking for confirmation dialog details
     const populatedBooking = await Booking.findById(booking._id)
-      .populate('guestId', 'fullName email phone')
+      .populate('guestId', guestContactFields)
       .populate('roomTypeId', 'name category')
       .populate('roomId', 'roomNumber floor housekeepingStatus')
       .populate('resortId', 'name')
