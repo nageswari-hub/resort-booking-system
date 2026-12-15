@@ -6,7 +6,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "test": "node --test src/lib/resortSearch.test.js src/lib/resortComparison.test.js src/lib/clipboard.test.js src/lib/adminOverview.test.js src/lib/adminUserStatus.test.js src/lib/adminUserFilters.test.js src/lib/adminBookingFilters.test.js src/lib/accountCreatedAt.test.js src/lib/adminUsersCsv.test.js src/lib/resortProfileCompleteness.test.js",
+    "test": "node --test src/lib/resortSearch.test.js src/lib/resortComparison.test.js src/lib/clipboard.test.js src/lib/adminOverview.test.js src/lib/adminUserStatus.test.js src/lib/adminUserFilters.test.js src/lib/adminBookingFilters.test.js src/lib/accountCreatedAt.test.js src/lib/adminUsersCsv.test.js src/lib/resortProfileCompleteness.test.js src/lib/adminResortStatusSummary.test.js",
     "build": "tsc -b && vite build",
     "preview": "vite preview"
   },

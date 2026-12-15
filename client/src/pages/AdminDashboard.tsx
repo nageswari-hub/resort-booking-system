@@ -20,6 +20,7 @@ import { KpiCard } from '../components/KpiCard';
 import { StatusBadge } from '../components/StatusBadge';
 import { apiRequest } from '../lib/api';
 import { filterResortsByName } from '../lib/resortSearch.js';
+import { getAdminResortStatusSummary } from '../lib/adminResortStatusSummary.js';
 import { getResortProfileCompleteness } from '../lib/resortProfileCompleteness.js';
 import { copyTextToClipboard } from '../lib/clipboard.js';
 import { getAdminOverviewStats, getAdminSection } from '../lib/adminOverview.js';
@@ -278,6 +279,7 @@ export function AdminDashboard() {
   const filteredResorts = data
     ? filterResortsByName(data.resorts, resortSearch)
     : [];
+  const resortStatusSummary = getAdminResortStatusSummary(data?.resorts ?? []);
 
   const overviewStats = data ? getAdminOverviewStats(data) : null;
   const users = userPageData?.users || [];
@@ -402,6 +404,20 @@ export function AdminDashboard() {
             {tab === 'resorts' && (
               <div className="mt-6 grid gap-6 lg:grid-cols-12">
                 <div className="space-y-4 lg:col-span-7">
+                  <div className="grid grid-cols-3 gap-2 rounded-2xl border border-stone-200 bg-white p-3 shadow-xs sm:gap-4 sm:p-4" aria-label="Resort status summary">
+                    <div className="text-center">
+                      <p className="text-lg font-bold text-[#0F2926]">{resortStatusSummary.total}</p>
+                      <p className="text-[11px] text-stone-500 sm:text-xs">Total</p>
+                    </div>
+                    <div className="text-center">
+                      <p className="text-lg font-bold text-emerald-700">{resortStatusSummary.active}</p>
+                      <p className="text-[11px] text-stone-500 sm:text-xs">Active</p>
+                    </div>
+                    <div className="text-center">
+                      <p className="text-lg font-bold text-stone-600">{resortStatusSummary.inactive}</p>
+                      <p className="text-[11px] text-stone-500 sm:text-xs">Inactive</p>
+                    </div>
+                  </div>
                   <input
                     type="search"
                     value={resortSearch}
