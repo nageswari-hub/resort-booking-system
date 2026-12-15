@@ -1,4 +1,4 @@
-Resolved `AdminDashboard.tsx` (`feat/admin-clear-resort-search` + `main` combined: clear-search `X` button, shortcut ref, Escape clear, status filter, name sort, and result count all preserved, and stray header lines removed):
+Resolved `AdminDashboard.tsx` (`feat/admin-resort-search-placeholder` + `main` combined: kept `Search resorts by name...` placeholder alongside `main`'s full search, Escape clear, `X` button, status filter, sort, and result count; replace entire file):
 
 ```tsx
 import { useEffect, useRef, useState } from 'react';
@@ -464,7 +464,7 @@ export function AdminDashboard() {
                               setResortSearch('');
                             }
                           }}
-                          placeholder="Search resorts by name"
+                          placeholder="Search resorts by name..."
                           aria-label="Search resorts by name"
                           className={`w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2.5 text-sm ${resortSearch.trim() ? 'pr-10' : ''}`}
                         />
