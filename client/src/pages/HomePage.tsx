@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
 import { formatCurrency, toDateInputValue } from '../lib/format';
+import { AccessibilityFeaturesSelector } from '../components/AccessibilityFeaturesSelector';
 import { Resort } from '../types';
 
 export function HomePage() {
@@ -23,12 +24,16 @@ export function HomePage() {
   const [checkIn, setCheckIn] = useState(toDateInputValue(3));
   const [checkOut, setCheckOut] = useState(toDateInputValue(7));
   const [guests, setGuests] = useState(2);
+  const [accessibilityFeatures, setAccessibilityFeatures] = useState<string[]>([]);
 
-  const loadResorts = async (query = '') => {
+  const loadResorts = async (query = '', features = accessibilityFeatures) => {
     setLoading(true);
     try {
-      const qs = query ? `?search=${encodeURIComponent(query)}` : '';
-      const res = await apiRequest<{ resorts: Resort[] }>(`/resorts${qs}`);
+      const params = new URLSearchParams();
+      if (query.trim()) params.set('search', query.trim());
+      features.forEach((feature) => params.append('accessibility', feature));
+      const qs = params.toString();
+      const res = await apiRequest<{ resorts: Resort[] }>(`/resorts${qs ? `?${qs}` : ''}`);
       setResorts(res.resorts);
     } finally {
       setLoading(false);
@@ -41,7 +46,13 @@ export function HomePage() {
 
   const handleSearch = (e: React.FormEvent) => {
     e.preventDefault();
-    loadResorts(search);
+    loadResorts(search, accessibilityFeatures);
+  };
+
+  const getResortUrl = (resort: Resort) => {
+    const params = new URLSearchParams({ checkIn, checkOut, guests: String(guests) });
+    accessibilityFeatures.forEach((feature) => params.append('accessibility', feature));
+    return `/resorts/${resort.slug}?${params.toString()}`;
   };
 
   return (
@@ -126,6 +137,13 @@ export function HomePage() {
                 Search
               </button>
             </div>
+            <div className="sm:col-span-2 lg:col-span-12">
+              <AccessibilityFeaturesSelector
+                selected={accessibilityFeatures}
+                onChange={setAccessibilityFeatures}
+                helpText="Room types must include every selected feature. Results use only manager-entered accessibility details."
+              />
+            </div>
           </form>
         </div>
       </section>
@@ -159,7 +177,8 @@ export function HomePage() {
             <button
               onClick={() => {
                 setSearch('');
-                loadResorts('');
+                setAccessibilityFeatures([]);
+                loadResorts('', []);
               }}
               className="mt-3 text-sm font-semibold text-[#0F2926] underline cursor-pointer"
             >
@@ -171,7 +190,7 @@ export function HomePage() {
             {resorts.map((resort) => (
               <Link
                 key={resort._id}
-                to={`/resorts/${resort.slug}?checkIn=${checkIn}&checkOut=${checkOut}&guests=${guests}`}
+                to={getResortUrl(resort)}
                 className="group overflow-hidden rounded-3xl border border-stone-200/80 bg-white shadow-xs transition-all hover:-translate-y-1 hover:shadow-xl"
               >
                 <div className="relative h-56 overflow-hidden">

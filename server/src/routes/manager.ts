@@ -14,6 +14,7 @@ import { getScopedResortId, requireAuth, requireRole } from '../middleware/auth.
 import { validateBody } from '../middleware/validate.js';
 import { getResortAnalytics } from '../services/analytics.js';
 import { recordAudit } from '../services/audit.js';
+import { accessibilityFeaturesSchema } from '../config/accessibility.js';
 
 const router = Router();
 router.use(requireAuth, requireRole('manager', 'admin'));
@@ -42,6 +43,7 @@ const createRoomTypeSchema = z.object({
   sizeSqFt: z.number().int().min(200).optional(),
   bedConfig: z.string().trim().optional(),
   amenities: z.array(amenityItemSchema).optional(),
+  accessibilityFeatures: accessibilityFeaturesSchema,
   imageUrl: z.string().trim().url().optional().or(z.literal('')),
   active: z.boolean().optional(),
 });
@@ -53,6 +55,7 @@ const updateRoomTypeSchema = z.object({
   basePrice: z.number().min(50).optional(),
   maxGuests: z.number().int().min(1).max(12).optional(),
   amenities: z.array(amenityItemSchema).optional(),
+  accessibilityFeatures: accessibilityFeaturesSchema,
   imageUrl: z.string().trim().url().optional().or(z.literal('')),
   active: z.boolean().optional(),
 });
@@ -448,6 +451,7 @@ router.post(
       sizeSqFt: req.body.sizeSqFt,
       bedConfig: req.body.bedConfig,
       amenities: req.body.amenities ?? [],
+      accessibilityFeatures: req.body.accessibilityFeatures ?? [],
       active: req.body.active ?? true,
       images: [imageUrl || defaultImage],
     });

@@ -15,6 +15,10 @@ import { apiRequest } from '../lib/api';
 import { formatCurrencyExact, toDateInputValue } from '../lib/format';
 import { Resort, RoomType } from '../types';
 import { BookingModal } from '../components/BookingModal';
+import {
+  ACCESSIBILITY_FEATURE_OPTIONS,
+  AccessibilityFeaturesSelector,
+} from '../components/AccessibilityFeaturesSelector';
 import { useAuth } from '../context/AuthContext';
 
 export function ResortDetailPage() {
@@ -25,6 +29,9 @@ export function ResortDetailPage() {
   const [checkIn, setCheckIn] = useState(searchParams.get('checkIn') || toDateInputValue(3));
   const [checkOut, setCheckOut] = useState(searchParams.get('checkOut') || toDateInputValue(7));
   const [guests, setGuests] = useState(Number(searchParams.get('guests') || 2));
+  const [accessibilityFeatures, setAccessibilityFeatures] = useState(
+    searchParams.getAll('accessibility')
+  );
 
   const [resort, setResort] = useState<Resort | null>(null);
   const [roomTypes, setRoomTypes] = useState<RoomType[]>([]);
@@ -35,13 +42,20 @@ export function ResortDetailPage() {
   const [favoriteLoading, setFavoriteLoading] = useState(false);
   const [favoriteError, setFavoriteError] = useState('');
 
-  const fetchDetail = async (ci: string, co: string, g: number) => {
+  const fetchDetail = async (
+    ci: string,
+    co: string,
+    g: number,
+    features = accessibilityFeatures
+  ) => {
     if (!slug) return;
     setLoading(true);
     setError('');
     try {
+      const params = new URLSearchParams({ checkIn: ci, checkOut: co, guests: String(g) });
+      features.forEach((feature) => params.append('accessibility', feature));
       const res = await apiRequest<{ resort: Resort; roomTypes: RoomType[] }>(
-        `/resorts/${slug}?checkIn=${ci}&checkOut=${co}&guests=${g}`
+        `/resorts/${slug}?${params.toString()}`
       );
       setResort(res.resort);
       setRoomTypes(res.roomTypes);
@@ -104,8 +118,10 @@ export function ResortDetailPage() {
 
   const handleCheckAvailability = (e: React.FormEvent) => {
     e.preventDefault();
-    setSearchParams({ checkIn, checkOut, guests: String(guests) });
-    fetchDetail(checkIn, checkOut, guests);
+    const params = new URLSearchParams({ checkIn, checkOut, guests: String(guests) });
+    accessibilityFeatures.forEach((feature) => params.append('accessibility', feature));
+    setSearchParams(params);
+    fetchDetail(checkIn, checkOut, guests, accessibilityFeatures);
   };
 
   if (loading && !resort) {
@@ -252,6 +268,13 @@ export function ResortDetailPage() {
             Update Live Availability
           </button>
         </div>
+        <div className="sm:col-span-4">
+          <AccessibilityFeaturesSelector
+            selected={accessibilityFeatures}
+            onChange={setAccessibilityFeatures}
+            helpText="Room types must include every selected feature. Results use only manager-entered accessibility details."
+          />
+        </div>
       </form>
 
       {/* Suites & Villas List */}
@@ -259,6 +282,12 @@ export function ResortDetailPage() {
         <h2 className="font-serif-display text-2xl font-bold text-[#0F2926]">
           Available Suites, Villas & Residences
         </h2>
+
+        {roomTypes.length === 0 && (
+          <p className="rounded-xl border border-stone-200 bg-white p-4 text-sm text-stone-600">
+            No room categories match the selected availability and accessibility filters.
+          </p>
+        )}
 
         {roomTypes.map((rt) => {
           const available = rt.availableCount ?? 0;
@@ -298,6 +327,22 @@ export function ResortDetailPage() {
                     {rt.name}
                   </h3>
                   <p className="mt-2 text-sm text-stone-600">{rt.description}</p>
+                  {rt.accessibilityFeatures && rt.accessibilityFeatures.length > 0 && (
+                    <div
+                      className="mt-3 flex flex-wrap gap-1.5"
+                      aria-label="Room accessibility features"
+                    >
+                      {rt.accessibilityFeatures.map((feature) => (
+                        <span
+                          key={feature}
+                          className="rounded-full bg-emerald-50 px-2.5 py-1 text-[11px] font-medium text-emerald-800"
+                        >
+                          {ACCESSIBILITY_FEATURE_OPTIONS.find((option) => option.value === feature)
+                            ?.label || feature}
+                        </span>
+                      ))}
+                    </div>
+                  )}
 
                   <div className="mt-4 flex flex-wrap gap-4 text-xs text-stone-600">
                     <span className="inline-flex items-center gap-1.5">
