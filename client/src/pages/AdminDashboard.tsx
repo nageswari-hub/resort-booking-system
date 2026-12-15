@@ -9,6 +9,7 @@ import {
   Copy,
   Database,
   Download,
+  MapPin,
   Plus,
   ScrollText,
   ShieldCheck,
@@ -20,6 +21,7 @@ import { KpiCard } from '../components/KpiCard';
 import { StatusBadge } from '../components/StatusBadge';
 import { apiRequest } from '../lib/api';
 import { filterResortsByName } from '../lib/resortSearch.js';
+import { formatResortLocation } from '../lib/resortLocationLabel.js';
 import { copyTextToClipboard } from '../lib/clipboard.js';
 import { getAdminOverviewStats, getAdminSection } from '../lib/adminOverview.js';
 import { formatAccountCreatedAt } from '../lib/accountCreatedAt.js';
@@ -433,8 +435,9 @@ export function AdminDashboard() {
                               </h3>
                               <StatusBadge status={r.status} />
                             </div>
-                            <p className="text-xs text-stone-500">
-                              {r.location}, {r.country}
+                            <p className="inline-flex items-center gap-1 text-xs text-stone-500">
+                              <MapPin aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+                              {formatResortLocation(r.location, r.country)}
                             </p>
                           </div>
                         </div>
