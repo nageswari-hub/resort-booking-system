@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Link } from 'react-router-dom';
 import {
   CalendarCheck,
   ConciergeBell,
   CreditCard,
   Plus,
+  Printer,
   Sparkles,
   XCircle,
 } from 'lucide-react';
@@ -28,6 +30,7 @@ export function GuestDashboard() {
   const [requests, setRequests] = useState<ServiceRequestItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [printingBookingId, setPrintingBookingId] = useState<string | null>(null);
   const [specialRequestDrafts, setSpecialRequestDrafts] = useState<Record<string, string>>({});
   const [savingRequestId, setSavingRequestId] = useState<string | null>(null);
   const [reservationFeedback, setReservationFeedback] = useState<
@@ -76,6 +79,19 @@ export function GuestDashboard() {
 
   useEffect(() => {
     loadData();
+  }, []);
+
+  useEffect(() => {
+    const handleAfterPrint = () => {
+      document.body.classList.remove('printing-itinerary');
+      setPrintingBookingId(null);
+    };
+
+    window.addEventListener('afterprint', handleAfterPrint);
+    return () => {
+      window.removeEventListener('afterprint', handleAfterPrint);
+      document.body.classList.remove('printing-itinerary');
+    };
   }, []);
 
   useEffect(() => {
@@ -140,6 +156,12 @@ export function GuestDashboard() {
     }
   };
 
+  const handlePrintItinerary = (bookingId: string) => {
+    document.body.classList.add('printing-itinerary');
+    setPrintingBookingId(bookingId);
+    window.requestAnimationFrame(() => window.print());
+  };
+
   const handleCancelBooking = async (bookingId: string) => {
     if (!confirm('Cancel this reservation and process a full refund?')) return;
     try {
@@ -182,6 +204,7 @@ export function GuestDashboard() {
   const totalNights = bookings
     .filter((b) => b.status !== 'cancelled')
     .reduce((sum, b) => sum + b.nights, 0);
+  const printingBooking = bookings.find((booking) => booking._id === printingBookingId);
 
   return (
     <DashboardShell
@@ -198,6 +221,68 @@ export function GuestDashboard() {
         </Link>
       }
     >
+      {printingBooking &&
+        createPortal(
+          <section
+            className="print-itinerary"
+            aria-labelledby={`print-itinerary-title-${printingBooking._id}`}
+          >
+            <p className="itinerary-brand">Aurelia Resorts</p>
+            <h1 id={`print-itinerary-title-${printingBooking._id}`}>Stay itinerary</h1>
+            <p className="itinerary-booking-code">
+              Booking code <strong>{printingBooking.bookingCode}</strong>
+            </p>
+
+            <h2>Resort</h2>
+            <p>{printingBooking.resortId?.name || 'Resort'}</p>
+
+            <dl className="itinerary-details">
+              <div>
+                <dt>Check-in</dt>
+                <dd>{formatDateShort(printingBooking.checkIn)}</dd>
+              </div>
+              <div>
+                <dt>Check-out</dt>
+                <dd>{formatDateShort(printingBooking.checkOut)}</dd>
+              </div>
+              <div>
+                <dt>Guests</dt>
+                <dd>
+                  {printingBooking.guestsCount}{' '}
+                  {printingBooking.guestsCount === 1 ? 'guest' : 'guests'}
+                </dd>
+              </div>
+              <div>
+                <dt>Room</dt>
+                <dd>
+                  {printingBooking.roomTypeId?.name || 'Room'} · Unit{' '}
+                  {printingBooking.roomId?.roomNumber || '—'}
+                </dd>
+              </div>
+            </dl>
+
+            <h2>Add-ons</h2>
+            {printingBooking.addOns.length > 0 ? (
+              <ul className="itinerary-addons">
+                {printingBooking.addOns.map((addOn) => (
+                  <li key={addOn.code}>
+                    {addOn.name}
+                    {addOn.quantity > 1 ? ` × ${addOn.quantity}` : ''}
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p>No add-ons selected.</p>
+            )}
+
+            <p className="itinerary-total">
+              Total{' '}
+              <strong>{formatCurrencyExact(printingBooking.pricingBreakdown.totalAmount)}</strong>
+            </p>
+          </section>,
+          document.body
+        )}
+
       <section className="mb-8 rounded-3xl border border-stone-200 bg-white p-6 shadow-xs">
         <h2 className="font-serif-display text-xl font-bold text-[#0F2926]">Your Profile</h2>
         <p className="mt-1 text-xs text-stone-600">
@@ -344,6 +429,15 @@ export function GuestDashboard() {
                       {formatCurrencyExact(b.pricingBreakdown.totalAmount)}
                     </p>
                     <p className="text-xs text-stone-500">{b.nights} nights incl. tax</p>
+                    <button
+                      type="button"
+                      onClick={() => handlePrintItinerary(b._id)}
+                      aria-label={`Print itinerary for booking ${b.bookingCode}`}
+                      className="mt-2 inline-flex items-center gap-1.5 rounded-full border border-stone-300 bg-white px-3 py-1.5 text-xs font-semibold text-stone-700 hover:bg-stone-100"
+                    >
+                      <Printer className="h-3.5 w-3.5" />
+                      Print itinerary
+                    </button>
                   </div>
                 </div>
 
