@@ -1925,8 +1925,48 @@ describe('Resort Booking Platform API', () => {
       ]);
     });
 
-    const changeRoom = (id: string, body: Record<string, string>, token = staffToken) =>
+    const changeRoom = (id: string, body: Record<string, string | boolean>, token = staffToken) =>
       request(app).patch(`/api/staff/rooms/${id}/status`).set('Authorization', `Bearer ${token}`).send(body);
+
+    const items = ['Bed preparation', 'Bathroom cleaning', 'Floor cleaning', 'Towel replacement', 'Toiletries replenishment'];
+    const finishItems = async (id: string) => {
+      for (const cleaningItem of items) await changeRoom(id, { cleaningItem, checked: true }).expect(200);
+    };
+
+    it('persists checklist changes, rejects incomplete cleaning and resets the next cycle', async () => {
+      const { id } = await Room.findOne({ roomNumber: '202' }).orFail();
+      const finish = () => changeRoom(id, { housekeepingStatus: 'available' });
+      await finish().expect(400);
+      await changeRoom(id, { housekeepingStatus: 'cleaning' }).expect(200);
+      await finishItems(id);
+      await changeRoom(id, { cleaningItem: items[0], checked: true }).expect(200);
+      await changeRoom(id, { cleaningItem: items[1], checked: false }).expect(200);
+      const { body } = await request(app).get('/api/staff/overview')
+        .set('Authorization', `Bearer ${staffToken}`).expect(200);
+      expect(body.cleaningItems).toEqual(items);
+      expect(body.rooms.find((room: { _id: string }) => room._id === id).cleaningChecklist)
+        .toEqual(items.filter(item => item !== items[1]));
+      await finish().expect(409);
+      await changeRoom(id, { cleaningItem: items[1], checked: true }).expect(200);
+      await finish().expect(200);
+      await changeRoom(id, { housekeepingStatus: 'dirty' }).expect(200);
+      await changeRoom(id, { housekeepingStatus: 'cleaning' }).expect(200);
+      await finish().expect(409);
+    });
+
+    it('limits checklist changes to active cleaning rooms and authorized resort staff', async () => {
+      const room = await Room.findOne({ roomNumber: '103' }).orFail();
+      const outside = await Room.findOne({ roomNumber: '402' }).orFail();
+      const dirty = await Room.findOne({ roomNumber: '202' }).orFail();
+      const item = { cleaningItem: items[0], checked: true };
+      await changeRoom(room.id, item, guestToken).expect(403);
+      await changeRoom(outside.id, item).expect(403);
+      await changeRoom(dirty.id, item).expect(409);
+      await changeRoom(room.id, { ...item, cleaningItem: 'Other' }).expect(400);
+      await changeRoom(room.id, { ...item, housekeepingStatus: 'available' }).expect(400);
+      await Room.updateOne({ _id: room.id }, { isActive: false });
+      await changeRoom(room.id, item).expect(409);
+    });
 
     it('keeps one active cleaning assignment, supports reassignment and clears it on completion', async () => {
       const overview = () => request(app).get('/api/staff/overview').set('Authorization', `Bearer ${staffToken}`).expect(200);
@@ -1941,6 +1981,7 @@ describe('Resort Booking Platform API', () => {
       await changeRoom(id, { housekeepingStatus: 'cleaning' }).expect(200);
       const reassigned = await changeRoom(id, { assignedTo: staffUsers[1]._id }).expect(200);
       expect(reassigned.body.room).toMatchObject({ assignedTo: staffUsers[1]._id, housekeepingStatus: 'cleaning' });
+      await finishItems(id);
       await changeRoom(id, { housekeepingStatus: 'available' }).expect(200);
       expect((await Room.findById(id).select('+assignedTo'))?.assignedTo).toBeNull();
       await assign().expect(409);
@@ -2071,6 +2112,7 @@ describe('Resort Booking Platform API', () => {
       expect(cleaningRes.body.room.housekeepingStatus).toBe('cleaning');
 
       // cleaning -> available
+      await finishItems(dirtyRoom._id);
       const availableRes = await request(app)
         .patch(`/api/staff/rooms/${dirtyRoom._id}/status`)
         .set('Authorization', `Bearer ${staffToken}`)

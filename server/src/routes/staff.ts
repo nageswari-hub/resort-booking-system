@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { Booking } from '../models/Booking.js';
-import { Room, HousekeepingStatus } from '../models/Room.js';
+import { Room, HousekeepingStatus, CLEANING_ITEMS } from '../models/Room.js';
 import { ServiceRequest } from '../models/ServiceRequest.js';
 import { Resort } from '../models/Resort.js';
 import { User } from '../models/User.js';
@@ -18,7 +18,7 @@ router.use(requireAuth, requireRole('staff', 'manager', 'admin'));
 const VALID_ROOM_TRANSITIONS: Record<HousekeepingStatus, HousekeepingStatus[]> = {
   available: ['occupied', 'dirty', 'maintenance'],
   occupied: ['dirty'], // Occupied rooms must be checked out first (becomes dirty)
-  dirty: ['cleaning', 'maintenance', 'available'],
+  dirty: ['cleaning', 'maintenance'],
   cleaning: ['available', 'maintenance'],
   maintenance: ['available', 'dirty'],
 };
@@ -28,7 +28,8 @@ const updateRoomStatusSchema = z.object({
   notes: z.string().max(300).optional(),
 }).strict().refine((data) => data.housekeepingStatus !== undefined || data.notes !== undefined, {
   message: 'Either housekeepingStatus or notes must be provided',
-}).or(z.object({ assignedTo: z.string().regex(/^[a-f0-9]{24}$/i) }).strict());
+}).or(z.object({ assignedTo: z.string().regex(/^[a-f0-9]{24}$/i) }).strict())
+  .or(z.object({ cleaningItem: z.enum(CLEANING_ITEMS), checked: z.boolean() }).strict());
 
 const updateTicketSchema = z.object({
   status: z.enum(['open', 'in_progress', 'resolved']).optional(),
@@ -161,7 +162,7 @@ router.get(
         .limit(200)
         .lean(),
       Room.find({ ...resortFilter, isActive: true })
-        .select('+assignedTo')
+        .select('+assignedTo +cleaningChecklist')
         .populate<{ roomTypeId: { _id: string; name: string; maxGuests: number } | null }>(
           'roomTypeId', 'name category basePrice maxGuests'
         )
@@ -253,6 +254,7 @@ router.get(
       lateCheckouts,
       specialRequests,
       rooms: filteredRooms,
+      cleaningItems: CLEANING_ITEMS,
       roomOptions: {
         types: Array.from(types, ([id, name]) => ({ id, name })),
         floors: [...floors].sort((a, b) => a - b),
@@ -418,7 +420,7 @@ router.post(
     booking.checkedInAt = new Date();
     await booking.save();
 
-    await Room.findByIdAndUpdate(booking.roomId, { housekeepingStatus: 'occupied', assignedTo: null });
+    await Room.findByIdAndUpdate(booking.roomId, { housekeepingStatus: 'occupied', assignedTo: null, cleaningChecklist: [] });
 
     await recordAudit({
       req,
@@ -465,7 +467,7 @@ router.post(
     booking.checkedOutAt = new Date();
     await booking.save();
 
-    await Room.findByIdAndUpdate(booking.roomId, { housekeepingStatus: 'dirty', assignedTo: null });
+    await Room.findByIdAndUpdate(booking.roomId, { housekeepingStatus: 'dirty', assignedTo: null, cleaningChecklist: [] });
 
     await recordAudit({
       req,
@@ -491,7 +493,7 @@ router.patch(
   '/rooms/:id/status',
   validateBody(updateRoomStatusSchema),
   asyncHandler(async (req, res) => {
-    const { housekeepingStatus, notes, assignedTo } = req.body;
+    const { housekeepingStatus, notes, assignedTo, cleaningItem, checked } = req.body;
 
     // Fetch current room to validate transition and resort scope
     const currentRoom = await Room.findById(req.params.id).select('+assignedTo');
@@ -502,6 +504,18 @@ router.patch(
     const roomResortId = currentRoom.resortId.toString();
     if (req.user?.role !== 'admin' && (!userResortId || roomResortId !== userResortId)) {
       throw new AppError(403, 'Cannot modify rooms outside your assigned resort.');
+    }
+
+    if (!currentRoom.isActive) throw new AppError(409, 'This room is inactive.');
+    if (cleaningItem) {
+      const room = await Room.findOneAndUpdate(
+        { _id: currentRoom._id, resortId: roomResortId, isActive: true, housekeepingStatus: 'cleaning' },
+        checked ? { $addToSet: { cleaningChecklist: cleaningItem } } : { $pull: { cleaningChecklist: cleaningItem } },
+        { new: true }
+      ).select('+cleaningChecklist');
+      if (!room) throw new AppError(409, 'Start cleaning before updating the checklist.');
+      res.json({ room });
+      return;
     }
 
     if (assignedTo) {
@@ -550,19 +564,28 @@ router.patch(
     }
 
     const updateData: Record<string, unknown> = {};
-    if (housekeepingStatus !== undefined) updateData.housekeepingStatus = housekeepingStatus;
+    if (housekeepingStatus !== undefined) {
+      updateData.housekeepingStatus = housekeepingStatus;
+      updateData.cleaningChecklist = [];
+    }
     if (housekeepingStatus && housekeepingStatus !== 'cleaning') updateData.assignedTo = null;
     if (typeof notes === 'string') updateData.notes = notes;
 
-    const room = await Room.findByIdAndUpdate(
-      req.params.id,
+    // Check the saved items in the same write that marks the room available.
+    const completing = currentRoom.housekeepingStatus === 'cleaning' && housekeepingStatus === 'available';
+    const room = await Room.findOneAndUpdate(
+      {
+        _id: currentRoom._id, resortId: roomResortId, isActive: true,
+        housekeepingStatus: currentRoom.housekeepingStatus,
+        ...(completing && { cleaningChecklist: { $all: [...CLEANING_ITEMS] } }),
+      },
       updateData,
       { new: true }
     )
       .populate('roomTypeId', 'name category')
       .lean();
 
-    if (!room) throw new AppError(404, 'Room not found.');
+    if (!room) throw new AppError(409, completing ? 'Complete every cleaning item first.' : 'Room status changed. Refresh and try again.');
 
     const statusChange = housekeepingStatus !== undefined ? ` -> ${housekeepingStatus}` : '';
     const notesChange = notes ? ` (notes: ${notes})` : '';

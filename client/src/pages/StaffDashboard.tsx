@@ -84,6 +84,7 @@ interface StaffOverview {
   resorts: Array<{ _id: string; name: string; location: string }>;
   bookings: Booking[];
   rooms: RoomUnit[];
+  cleaningItems: string[];
   occupancy: Record<RoomUnit['housekeepingStatus'] | 'total' | 'percentage', number>;
   tickets: ServiceRequestItem[];
   staffUsers: StaffUser[];
@@ -101,36 +102,41 @@ interface FilterState extends Readonly<typeof emptyRoomFilters> {
   ticketStatus: string;
 }
 
+type RoomChange = Partial<Pick<RoomUnit, 'housekeepingStatus' | 'notes' | 'assignedTo'>> |
+  { cleaningItem: string; checked: boolean };
+
 interface RoomCardProps {
   room: RoomUnit;
   staffUsers: StaffUser[];
-  onAssign: (roomId: string, assignedTo: string) => Promise<void>;
-  onStatusChange: (roomId: string, status: RoomUnit['housekeepingStatus']) => void;
-  onNotesChange: (roomId: string, notes: string) => void;
+  cleaningItems: string[];
+  onUpdate: (roomId: string, changes: RoomChange) => Promise<void>;
 }
 
-function RoomCard({ room, staffUsers, onAssign, onStatusChange, onNotesChange }: RoomCardProps) {
-  const [assigning, setAssigning] = useState(false);
-  const [assignmentError, setAssignmentError] = useState('');
+function RoomCard({ room, staffUsers, cleaningItems, onUpdate }: RoomCardProps) {
+  const [saving, setSaving] = useState(false);
+  const [roomError, setRoomError] = useState('');
+  const completed = room.cleaningChecklist ?? [];
+  const cleaning = room.housekeepingStatus === 'cleaning';
+  const complete = cleaningItems.length > 0 && cleaningItems.every(item => completed.includes(item));
   const resortId = typeof room.resortId === 'string' ? room.resortId : room.resortId?._id;
   const staff = staffUsers.filter(user => user.assignedResortId === resortId);
   const assignee = staff.find(user => user._id === room.assignedTo);
-  const assignCleaning = async (id: string) => {
-    setAssigning(true);
-    setAssignmentError('');
+  const saveRoom = async (changes: RoomChange) => {
+    setSaving(true);
+    setRoomError('');
     try {
-      await onAssign(room._id, id);
+      await onUpdate(room._id, changes);
     } catch (error) {
-      setAssignmentError(error instanceof Error ? error.message : 'Could not assign cleaning.');
+      setRoomError(error instanceof Error ? error.message : 'Could not update this room.');
     } finally {
-      setAssigning(false);
+      setSaving(false);
     }
   };
   const [editingNotes, setEditingNotes] = useState(false);
   const [notesInput, setNotesInput] = useState(room.notes || '');
 
   const handleSaveNotes = () => {
-    onNotesChange(room._id, notesInput);
+    saveRoom({ notes: notesInput });
     setEditingNotes(false);
   };
 
@@ -172,18 +178,33 @@ function RoomCard({ room, staffUsers, onAssign, onStatusChange, onNotesChange }:
           {room.housekeepingStatus === 'dirty' || room.assignedTo ? (
             <select
               aria-label={`Cleaning staff for room ${room.roomNumber}`}
-              disabled={assigning || !staff.length}
+              disabled={saving || !staff.length}
               value={assignee?._id || ''}
-              onChange={event => assignCleaning(event.target.value)}
+              onChange={event => saveRoom({ assignedTo: event.target.value })}
               className="mt-2 w-full cursor-pointer rounded-full border border-stone-300 bg-white px-3 py-2 text-sm text-[#0F2926] disabled:opacity-60"
             >
               <option value="" disabled>{!staff.length ? 'No staff available' : room.assignedTo ? 'Reassign cleaning' : 'Assign cleaning'}</option>
               {staff.map(user => <option key={user._id} value={user._id}>{user.fullName}</option>)}
             </select>
           ) : <p className="mt-2 text-sm text-stone-500">Unassigned</p>}
-          {assignmentError && <p role="alert" className="mt-2 text-xs text-rose-700">{assignmentError}</p>}
+          {cleaning && (
+            <fieldset disabled={saving} className="mt-4 space-y-2 text-sm text-stone-700">
+              <legend className="mb-2 text-xs font-semibold text-stone-600">
+                Cleaning checklist · {completed.length}/{cleaningItems.length}
+              </legend>
+              {cleaningItems.map(item => (
+                <label key={item} className="flex cursor-pointer items-center gap-2">
+                  <input type="checkbox" className="h-4 w-4 accent-emerald-800"
+                    checked={completed.includes(item)}
+                    onChange={e => saveRoom({ cleaningItem: item, checked: e.target.checked })} />
+                  {item}
+                </label>
+              ))}
+            </fieldset>
+          )}
         </div>
       )}
+      {roomError && <p role="alert" className="mt-2 text-xs text-rose-700">{roomError}</p>}
 
       {/* Notes Section */}
       <div className="mt-4 border-t border-stone-100 pt-3">
@@ -244,15 +265,17 @@ function RoomCard({ room, staffUsers, onAssign, onStatusChange, onNotesChange }:
         {(['available', 'cleaning', 'dirty', 'maintenance'] as const).map((status) => (
           <button
             key={status}
-            onClick={() => onStatusChange(room._id, status)}
-            disabled={room.housekeepingStatus === status}
+            onClick={() => saveRoom({ housekeepingStatus: status })}
+            disabled={saving || room.housekeepingStatus === status ||
+              (cleaning && status === 'dirty') ||
+              (status === 'available' && (room.housekeepingStatus === 'dirty' || (cleaning && !complete)))}
             className={`rounded-full px-2.5 py-1 text-[11px] font-semibold capitalize transition-colors cursor-pointer ${
               room.housekeepingStatus === status
                 ? 'bg-[#0F2926] text-white'
                 : 'bg-[#FAF8F5] text-stone-600 hover:bg-stone-200 disabled:opacity-50 disabled:cursor-not-allowed'
             }`}
           >
-            {status}
+            {cleaning && status === 'available' ? 'Complete cleaning' : status}
           </button>
         ))}
       </div>
@@ -383,7 +406,7 @@ export function StaffDashboard() {
     setPendingCheckOut(null);
   };
 
-  const updateRoom = async (roomId: string, changes: Partial<Pick<RoomUnit, 'housekeepingStatus' | 'notes' | 'assignedTo'>>) => {
+  const updateRoom = async (roomId: string, changes: RoomChange) => {
     await apiRequest(`/staff/rooms/${roomId}/status`, {
       method: 'PATCH',
       body: JSON.stringify(changes),
@@ -1011,9 +1034,8 @@ export function StaffDashboard() {
               key={room._id}
               room={room}
               staffUsers={data?.staffUsers ?? []}
-              onAssign={(id, assignedTo) => updateRoom(id, { assignedTo })}
-              onStatusChange={(id, housekeepingStatus) => updateRoom(id, { housekeepingStatus })}
-              onNotesChange={(id, notes) => updateRoom(id, { notes })}
+              cleaningItems={data?.cleaningItems ?? []}
+              onUpdate={updateRoom}
             />
           ))}
         </div>
