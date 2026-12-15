@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { DashboardShell } from '../components/DashboardShell';
 import { AmenitiesSelector, getAmenityIcon } from '../components/AmenitiesSelector';
+import { AccessibilityFeaturesSelector } from '../components/AccessibilityFeaturesSelector';
 import { ManagerSidebar, SidebarItem } from '../components/ManagerSidebar';
 import { AvailabilityHeatmap } from '../components/AvailabilityHeatmap';
 import { CancellationAnalytics } from '../components/CancellationAnalytics';
@@ -109,6 +110,7 @@ export function ManagerDashboard() {
   const [catMaxGuests, setCatMaxGuests] = useState('2');
   const [catBasePrice, setCatBasePrice] = useState('250');
   const [catAmenities, setCatAmenities] = useState<string[]>([]);
+  const [catAccessibilityFeatures, setCatAccessibilityFeatures] = useState<string[]>([]);
   const [catImageUrl, setCatImageUrl] = useState('');
   const [catImageFile, setCatImageFile] = useState<{ mimeType: string; dataBase64: string; preview: string } | null>(null);
   const [catActive, setCatActive] = useState(true);
@@ -124,6 +126,7 @@ export function ManagerDashboard() {
   const [editMaxGuests, setEditMaxGuests] = useState('2');
   const [editBasePrice, setEditBasePrice] = useState('250');
   const [editAmenities, setEditAmenities] = useState<string[]>([]);
+  const [editAccessibilityFeatures, setEditAccessibilityFeatures] = useState<string[]>([]);
   const [editImageUrl, setEditImageUrl] = useState('');
   const [editActive, setEditActive] = useState(true);
   const [editSubmitting, setEditSubmitting] = useState(false);
@@ -237,6 +240,7 @@ export function ManagerDashboard() {
           maxGuests: parsedGuests,
           basePrice: parsedPrice,
           amenities: amenitiesList,
+          accessibilityFeatures: catAccessibilityFeatures,
           imageUrl: catImageUrl.trim() || undefined,
           active: catActive,
         }),
@@ -256,6 +260,7 @@ export function ManagerDashboard() {
       setCatMaxGuests('2');
       setCatBasePrice('250');
       setCatAmenities([]);
+      setCatAccessibilityFeatures([]);
       setCatImageUrl('');
       setCatImageFile(null);
       setCatActive(true);
@@ -355,6 +360,7 @@ export function ManagerDashboard() {
     setEditMaxGuests(String(rt.maxGuests));
     setEditBasePrice(String(rt.basePrice));
     setEditAmenities(rt.amenities || []);
+    setEditAccessibilityFeatures(rt.accessibilityFeatures || []);
     setEditImageUrl(rt.images?.[0] || '');
     setEditActive(rt.active !== false);
     setEditError('');
@@ -413,6 +419,7 @@ export function ManagerDashboard() {
           maxGuests: parsedGuests,
           basePrice: parsedPrice,
           amenities: amenitiesList,
+          accessibilityFeatures: editAccessibilityFeatures,
           imageUrl: editImageUrl.trim() || undefined,
           active: editActive,
         }),
@@ -921,6 +928,11 @@ export function ManagerDashboard() {
                 </div>
 
                 <AmenitiesSelector selected={catAmenities} onChange={setCatAmenities} />
+                <AccessibilityFeaturesSelector
+                  selected={catAccessibilityFeatures}
+                  onChange={setCatAccessibilityFeatures}
+                  helpText="Select only features confirmed for this room category. Guests will use these values to filter room options."
+                />
 
                 <div className="space-y-2">
                   <div className="flex flex-wrap items-center gap-2">
@@ -1329,6 +1341,11 @@ export function ManagerDashboard() {
               </div>
 
               <AmenitiesSelector selected={editAmenities} onChange={setEditAmenities} />
+              <AccessibilityFeaturesSelector
+                selected={editAccessibilityFeatures}
+                onChange={setEditAccessibilityFeatures}
+                helpText="Select only features confirmed for this room category. Guests will use these values to filter room options."
+              />
 
               <div>
                 <label className="block text-[10px] font-semibold uppercase text-stone-500">
