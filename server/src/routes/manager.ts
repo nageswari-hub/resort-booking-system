@@ -1229,4 +1229,127 @@ router.get(
   })
 );
 
+router.get(
+  '/low-inventory',
+  asyncHandler(async (req, res) => {
+    const requestedResortId = req.query.resortId as string | undefined;
+    if (
+      req.user?.role !== 'admin' &&
+      requestedResortId &&
+      req.user?.assignedResortId &&
+      requestedResortId !== req.user.assignedResortId
+    ) {
+      throw new AppError(403, 'You can only view low-inventory alerts for your assigned resort');
+    }
+    const resortId = getScopedResortId(req, requestedResortId);
+    if (!resortId) {
+      return res.json({ startDate: '', endDate: '', threshold: 2, alerts: [] });
+    }
+
+    const threshold = Number(req.query.threshold ?? 2);
+    if (!Number.isInteger(threshold) || threshold < 0 || threshold > 100) {
+      throw new AppError(400, 'threshold must be an integer between 0 and 100');
+    }
+
+    const todayStr = new Date().toISOString().slice(0, 10);
+    const defaultEnd = new Date();
+    defaultEnd.setUTCDate(defaultEnd.getUTCDate() + 6);
+    const startStr = (req.query.startDate as string | undefined) || todayStr;
+    const endStr = (req.query.endDate as string | undefined) || defaultEnd.toISOString().slice(0, 10);
+
+    const windowStart = new Date(`${startStr}T00:00:00.000Z`);
+    const windowEndInclusive = new Date(`${endStr}T00:00:00.000Z`);
+    if (Number.isNaN(windowStart.getTime()) || Number.isNaN(windowEndInclusive.getTime())) {
+      throw new AppError(400, 'Invalid date format. Use YYYY-MM-DD.');
+    }
+    if (windowStart > windowEndInclusive) {
+      throw new AppError(400, 'startDate must be before or equal to endDate.');
+    }
+
+    const diffDays = Math.round((windowEndInclusive.getTime() - windowStart.getTime()) / 86400000) + 1;
+    if (diffDays > 31) {
+      throw new AppError(400, 'Date range cannot exceed 31 days.');
+    }
+
+    const windowEndExclusive = new Date(windowEndInclusive);
+    windowEndExclusive.setUTCDate(windowEndExclusive.getUTCDate() + 1);
+
+    const roomTypeFilter = req.query.roomTypeId as string | undefined;
+    const rtQuery: Record<string, unknown> = { resortId };
+    if (roomTypeFilter) rtQuery._id = roomTypeFilter;
+
+    const [roomTypes, rooms, bookings] = await Promise.all([
+      RoomType.find(rtQuery).select('name category').lean(),
+      Room.find({ resortId }).select('roomTypeId isActive housekeepingStatus').lean(),
+      Booking.find({
+        resortId,
+        status: { $in: ['pending', 'confirmed', 'checked_in'] },
+        checkIn: { $lt: windowEndExclusive },
+        checkOut: { $gt: windowStart },
+      })
+        .select('roomTypeId checkIn checkOut')
+        .lean(),
+    ]);
+
+    const alerts: Array<{
+      roomTypeId: string;
+      roomTypeName: string;
+      date: string;
+      totalRooms: number;
+      activeRooms: number;
+      sellableRooms: number;
+      bookedRooms: number;
+      blockedRooms: number;
+      availableRooms: number;
+      severity: 'critical' | 'low';
+    }> = [];
+
+    for (const rt of roomTypes) {
+      const rtId = rt._id.toString();
+      const rtRooms = rooms.filter((r) => r.roomTypeId.toString() === rtId);
+      const totalRooms = rtRooms.length;
+      const activeRooms = rtRooms.filter((r) => r.isActive !== false).length;
+      const blockedRooms = rtRooms.filter(
+        (r) => r.isActive === false || r.housekeepingStatus === 'maintenance'
+      ).length;
+      const sellableRooms = Math.max(0, totalRooms - blockedRooms);
+      const rtBookings = bookings.filter((b) => b.roomTypeId.toString() === rtId);
+
+      for (let i = 0; i < diffDays; i++) {
+        const dayStart = new Date(windowStart);
+        dayStart.setUTCDate(dayStart.getUTCDate() + i);
+        const dayEnd = new Date(dayStart);
+        dayEnd.setUTCDate(dayEnd.getUTCDate() + 1);
+
+        const bookedRooms = rtBookings.filter(
+          (b) => new Date(b.checkIn) < dayEnd && new Date(b.checkOut) > dayStart
+        ).length;
+        const availableRooms = Math.max(0, sellableRooms - bookedRooms);
+
+        if (availableRooms <= threshold) {
+          alerts.push({
+            roomTypeId: rtId,
+            roomTypeName: rt.name,
+            date: dayStart.toISOString().slice(0, 10),
+            totalRooms,
+            activeRooms,
+            sellableRooms,
+            bookedRooms,
+            blockedRooms,
+            availableRooms,
+            severity: availableRooms === 0 ? 'critical' : 'low',
+          });
+        }
+      }
+    }
+
+    res.json({
+      startDate: startStr,
+      endDate: endStr,
+      threshold,
+      alerts,
+    });
+  })
+);
+
 export default router;
