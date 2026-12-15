@@ -1569,6 +1569,44 @@ describe('Resort Booking Platform API', () => {
     const reportIssue = (roomId: string, token = staffToken) => request(app).post('/api/staff/tickets')
       .set('Authorization', `Bearer ${token}`).send({ roomId, description: 'Leaking sink', priority: 'high' });
 
+    it('orders recorded ticket events and distinguishes the actor from the assignee', async () => {
+      const auth = `Bearer ${staffToken}`;
+      const room = await Room.findOne({ roomNumber: '101' }).orFail();
+      const { body: { ticket } } = await reportIssue(room.id).expect(201);
+      const User = mongoose.model('User');
+      const actor = await User.findOne({ email: 'staff@aurelia.com' }).orFail();
+      const assignee = await User.findOne({ email: 'staff2@aurelia.com' }).orFail();
+      for (const change of [{ assignedTo: assignee.id }, { assignedTo: assignee.id }, { priority: 'urgent' }, { status: 'in_progress' }]) {
+        await request(app).patch(`/api/staff/tickets/${ticket._id}`).set('Authorization', auth).send(change).expect(200);
+      }
+      const { body } = await request(app).get('/api/staff/overview').set('Authorization', auth).expect(200);
+      const { activity } = body.tickets.find((t: { _id: string }) => t._id === ticket._id);
+      expect(activity.map((event: { description: string }) => event.description)).toEqual([
+        'Ticket created', `assignee: Unassigned -> ${assignee.fullName}`, 'priority: high -> urgent', 'status: open -> in_progress',
+      ]);
+      const times = activity.map((event: { createdAt: string }) => Date.parse(event.createdAt));
+      expect(times).toEqual([...times].sort((a, b) => a - b));
+      for (const event of activity) expect(event.actor).toBe(actor.fullName);
+    });
+
+    it('uses only the creation timestamp when a ticket has no audit trail', async () => {
+      const { body } = await request(app).get('/api/staff/overview')
+        .set('Authorization', `Bearer ${staffToken}`).expect(200);
+      const assigned = body.tickets.find((t: { assignedTo: unknown }) => t.assignedTo);
+      expect(assigned.activity).toEqual([{ description: 'Ticket created', createdAt: assigned.createdAt, actor: null }]);
+    });
+
+    it('keeps ticket history restricted to authorized resort tickets', async () => {
+      const outside = await Room.findOne({ roomNumber: '402' }).orFail();
+      const { body: { ticket } } = await reportIssue(outside.id, adminToken).expect(201);
+      const overview = () => request(app).get('/api/staff/overview');
+      await overview().set('Authorization', `Bearer ${guestToken}`).expect(403);
+      await overview().query({ resortId: outside.resortId.toString() }).set('Authorization', `Bearer ${staffToken}`).expect(403);
+      const { body } = await overview().set('Authorization', `Bearer ${staffToken}`).expect(200);
+      expect(body.tickets).not.toContainEqual(expect.objectContaining({ _id: ticket._id }));
+      expect(body.tickets.flatMap((t: { activity: unknown[] }) => t.activity)).toHaveLength(2);
+    });
+
     it('tracks staff maintenance through service tickets without changing occupancy or notifying guests', async () => {
       const room = await Room.findOneAndUpdate({ roomNumber: '101' }, { housekeepingStatus: 'occupied' }).orFail();
       try {
@@ -1779,7 +1817,7 @@ describe('Resort Booking Platform API', () => {
         .set('Authorization', `Bearer ${staffToken}`);
       expect(overview.status).toBe(200);
 
-      const ticket = overview.body.tickets[0];
+      const ticket = overview.body.tickets.find((t: { assignedTo?: unknown }) => !t.assignedTo);
       expect(ticket).toBeDefined();
 
       const staffUser = overview.body.staffUsers[0];

@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { Booking } from '../models/Booking.js';
 import { Room, HousekeepingStatus, CLEANING_ITEMS } from '../models/Room.js';
 import { ServiceRequest } from '../models/ServiceRequest.js';
+import { AuditLog } from '../models/AuditLog.js';
 import { Resort } from '../models/Resort.js';
 import { User } from '../models/User.js';
 import { asyncHandler, AppError } from '../middleware/errorHandler.js';
@@ -185,6 +186,38 @@ router.get(
         .lean(),
     ]);
 
+    // Audit records have no resort field. Only read events for the scoped tickets above.
+    const ticketLogs = await AuditLog.find({
+      entityType: 'ServiceRequest',
+      entityId: { $in: tickets.map(ticket => String(ticket._id)) },
+      action: { $in: ['SERVICE_REQUEST_CREATED', 'SERVICE_TICKET_UPDATED'] },
+    }).select('entityId action details createdAt actorId actorRole actorEmail')
+      .populate<{ actorId: { fullName: string } | null }>('actorId', 'fullName')
+      .sort({ createdAt: 1, _id: 1 }).lean();
+
+    const logsByTicket = new Map<string, typeof ticketLogs>();
+    for (const log of ticketLogs) {
+      if (!log.createdAt) continue;
+      const logs = logsByTicket.get(log.entityId) ?? [];
+      logs.push(log);
+      logsByTicket.set(log.entityId, logs);
+    }
+    const ticketsWithActivity = tickets.map(ticket => {
+      const logs = logsByTicket.get(String(ticket._id)) ?? [];
+      const prefix = `Ticket "${ticket.title}" - `;
+      const activity = logs.map(log => ({
+        createdAt: log.createdAt,
+        actor: log.actorRole === 'guest' ? 'Guest' : log.actorId?.fullName || log.actorEmail || null,
+        description: log.action === 'SERVICE_REQUEST_CREATED' ? 'Ticket created'
+          : log.details.startsWith(prefix) ? log.details.slice(prefix.length) : log.details,
+      }));
+      if (ticket.createdAt && !logs.some(log => log.action === 'SERVICE_REQUEST_CREATED')) {
+        activity.unshift({ createdAt: ticket.createdAt, actor: null, description: 'Ticket created' });
+        activity.sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
+      }
+      return { ...ticket, activity };
+    });
+
     // Housekeeping filters narrow the room list, not the resort's occupancy.
     const counts: Record<HousekeepingStatus, number> = {
       occupied: 0, available: 0, dirty: 0, cleaning: 0, maintenance: 0,
@@ -262,7 +295,7 @@ router.get(
         maxGuests,
       },
       occupancy,
-      tickets,
+      tickets: ticketsWithActivity,
       staffUsers,
       appliedFilters: {
         search,
@@ -649,7 +682,7 @@ router.patch(
       auditDetails.push(`status: ${currentTicket.status} -> ${status}`);
     }
 
-    if (assignedTo !== undefined) {
+    if (assignedTo !== undefined && assignedTo !== (currentTicket.assignedTo?.toString() ?? null)) {
       // Validate assignedTo is a valid staff user if provided
       if (assignedTo !== null) {
         const assignee = await User.findById(assignedTo);

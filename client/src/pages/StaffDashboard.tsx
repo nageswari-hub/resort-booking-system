@@ -1106,6 +1106,27 @@ export function StaffDashboard() {
                     Assigned: {t.assignedTo.fullName}
                   </p>
                 )}
+                <details className="mt-4 rounded-xl bg-[#FAF8F5] px-4 py-3">
+                  <summary className="cursor-pointer text-sm font-semibold text-[#0F2926]">
+                    Activity timeline ({t.activity?.length ?? 0})
+                  </summary>
+                  {!t.activity?.length && <p className="mt-2 text-xs text-stone-600">No recorded activity.</p>}
+                  <ol className="ml-1 mt-3 max-h-72 overflow-y-auto pl-2">
+                    {t.activity?.map((event, index) => (
+                      <li key={`${event.createdAt}-${index}`} className="relative border-l border-stone-300 pb-4 pl-4 last:pb-0">
+                        <span className="absolute -left-1 top-1.5 h-2 w-2 rounded-full bg-[#9E7840]" />
+                        <p className="break-words text-sm font-medium text-[#0F2926] first-letter:uppercase">
+                          {event.description.replaceAll(' -> ', ' → ').replaceAll('in_progress', 'in progress')}
+                        </p>
+                        <p className="mt-1 text-xs text-stone-600">
+                          {event.actor || 'Actor not recorded'} · <time dateTime={event.createdAt}>
+                            {formatDateShort(event.createdAt)} {event.createdAt.slice(11, 19)} UTC
+                          </time>
+                        </p>
+                      </li>
+                    ))}
+                  </ol>
+                </details>
               </div>
 
               <div className="mt-4 flex flex-col gap-2 border-t border-stone-100 pt-3">
