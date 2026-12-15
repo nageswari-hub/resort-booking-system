@@ -20,6 +20,7 @@ import { KpiCard } from '../components/KpiCard';
 import { StatusBadge } from '../components/StatusBadge';
 import { apiRequest } from '../lib/api';
 import { filterResortsByName } from '../lib/resortSearch.js';
+import { sortResortsByName, type ResortNameSortDirection } from '../lib/adminResortSort.js';
 import { getAdminResortStatusSummary } from '../lib/adminResortStatusSummary.js';
 import { getResortProfileCompleteness } from '../lib/resortProfileCompleteness.js';
 import { copyTextToClipboard } from '../lib/clipboard.js';
@@ -81,6 +82,7 @@ export function AdminDashboard() {
   const [userIdCopyFeedback, setUserIdCopyFeedback] = useState<{ userId: string; message: string; error: boolean } | null>(null);
   const [overviewError, setOverviewError] = useState('');
   const [resortSearch, setResortSearch] = useState('');
+  const [resortNameSort, setResortNameSort] = useState<ResortNameSortDirection>('asc');
   const [userSearch, setUserSearch] = useState('');
   const [userRoleFilter, setUserRoleFilter] = useState<UserRole | 'all'>('all');
   const [userStatusFilter, setUserStatusFilter] = useState<'all' | 'active' | 'suspended'>('all');
@@ -277,7 +279,7 @@ export function AdminDashboard() {
   };
 
   const filteredResorts = data
-    ? filterResortsByName(data.resorts, resortSearch)
+    ? sortResortsByName(filterResortsByName(data.resorts, resortSearch), resortNameSort)
     : [];
   const resortStatusSummary = getAdminResortStatusSummary(data?.resorts ?? []);
 
@@ -418,14 +420,25 @@ export function AdminDashboard() {
                       <p className="text-[11px] text-stone-500 sm:text-xs">Inactive</p>
                     </div>
                   </div>
-                  <input
-                    type="search"
-                    value={resortSearch}
-                    onChange={(event) => setResortSearch(event.target.value)}
-                    placeholder="Search resorts by name"
-                    aria-label="Search resorts by name"
-                    className="w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2.5 text-sm"
-                  />
+                  <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_auto]">
+                    <input
+                      type="search"
+                      value={resortSearch}
+                      onChange={(event) => setResortSearch(event.target.value)}
+                      placeholder="Search resorts by name"
+                      aria-label="Search resorts by name"
+                      className="w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2.5 text-sm"
+                    />
+                    <select
+                      value={resortNameSort}
+                      onChange={(event) => setResortNameSort(event.target.value as ResortNameSortDirection)}
+                      aria-label="Sort resorts by name"
+                      className="rounded-xl border border-stone-300 bg-white px-3.5 py-2.5 text-sm"
+                    >
+                      <option value="asc">Name: A–Z</option>
+                      <option value="desc">Name: Z–A</option>
+                    </select>
+                  </div>
 
                   {filteredResorts.length === 0 ? (
                     <p className="rounded-2xl border border-stone-200 bg-white px-5 py-8 text-center text-sm text-stone-500">
