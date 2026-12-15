@@ -58,7 +58,7 @@ export const MANAGER_SIDEBAR_SECTIONS: SidebarSection[] = [
     items: [
       { id: 'room-categories', label: 'Room Categories', icon: BedDouble, targetId: 'room-categories' },
       { id: 'add-room-category', label: 'Add Room Category', icon: PlusCircle, targetId: 'add-room-category' },
-      { id: 'room-inventory', label: 'Room Inventory', icon: ClipboardList, targetId: 'room-categories' },
+      { id: 'room-inventory', label: 'Room Inventory', icon: ClipboardList, targetId: 'room-inventory' },
       { id: 'room-amenities', label: 'Room Amenities', icon: Sparkles, targetId: 'add-room-category' },
     ],
   },

@@ -22,6 +22,21 @@ import { apiRequest } from '../lib/api';
 import { formatCurrencyExact, formatDateShort, toDateInputValue } from '../lib/format';
 import { PricingRuleItem, RoomType, RoomUnit } from '../types';
 
+interface CategoryInventoryItem {
+  roomTypeId: string;
+  name: string;
+  category: 'suite' | 'villa' | 'cabana' | 'penthouse';
+  basePrice: number;
+  active: boolean;
+  totalRooms: number;
+  activeRooms: number;
+  availableRooms: number;
+  occupiedRooms: number;
+  maintenanceRooms: number;
+  inactiveRooms: number;
+  occupancyPercentage: number;
+}
+
 interface ManagerResponse {
   activeResortId: string | null;
   resorts: Array<{ _id: string; name: string; location: string }>;
@@ -45,6 +60,7 @@ interface ManagerResponse {
   roomTypes: RoomType[];
   rooms: RoomUnit[];
   pricingRules: PricingRuleItem[];
+  categoryInventorySummary?: CategoryInventoryItem[];
 }
 
 export function ManagerDashboard() {
@@ -52,6 +68,8 @@ export function ManagerDashboard() {
   const [selectedResortId, setSelectedResortId] = useState('');
   const [loading, setLoading] = useState(true);
   const [activeNavId, setActiveNavId] = useState('dashboard');
+  const [inventorySearch, setInventorySearch] = useState('');
+  const [inventoryFilterType, setInventoryFilterType] = useState<string>('all');
 
   const handleSidebarSelect = (item: SidebarItem) => {
     setActiveNavId(item.id);
@@ -914,6 +932,158 @@ export function ManagerDashboard() {
                 ))}
               </div>
             </div>
+          </div>
+
+          {/* Category Inventory Summary */}
+          <div id="room-inventory" className="mt-6 rounded-3xl border border-stone-200 bg-white p-6 shadow-xs">
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div>
+                <h2 className="font-serif-display text-xl font-bold text-[#0F2926]">
+                  Category Inventory Summary
+                </h2>
+                <p className="text-xs text-stone-500">
+                  Real-time room counts, availability, maintenance, and occupancy by category.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="text"
+                  value={inventorySearch}
+                  onChange={(e) => setInventorySearch(e.target.value)}
+                  placeholder="Search category..."
+                  className="rounded-xl border border-stone-300 px-3 py-1.5 text-xs"
+                />
+                <select
+                  value={inventoryFilterType}
+                  onChange={(e) => setInventoryFilterType(e.target.value)}
+                  className="rounded-xl border border-stone-300 px-2.5 py-1.5 text-xs"
+                >
+                  <option value="all">All Types</option>
+                  <option value="suite">Suite</option>
+                  <option value="villa">Villa</option>
+                  <option value="cabana">Cabana</option>
+                  <option value="penthouse">Penthouse</option>
+                </select>
+              </div>
+            </div>
+
+            {(() => {
+              const items = (data?.categoryInventorySummary || []).filter((item) => {
+                const matchesSearch = item.name
+                  .toLowerCase()
+                  .includes(inventorySearch.trim().toLowerCase());
+                const matchesType =
+                  inventoryFilterType === 'all' || item.category === inventoryFilterType;
+                return matchesSearch && matchesType;
+              });
+
+              const totals = items.reduce(
+                (acc, item) => ({
+                  total: acc.total + item.totalRooms,
+                  available: acc.available + item.availableRooms,
+                  occupied: acc.occupied + item.occupiedRooms,
+                  maintenance: acc.maintenance + item.maintenanceRooms,
+                  inactive: acc.inactive + item.inactiveRooms,
+                }),
+                { total: 0, available: 0, occupied: 0, maintenance: 0, inactive: 0 }
+              );
+
+              return (
+                <>
+                  <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-5">
+                    <div className="rounded-2xl border border-stone-200 bg-[#FAF8F5] p-3">
+                      <p className="text-[10px] font-semibold uppercase text-stone-500">Total Rooms</p>
+                      <p className="mt-1 text-lg font-bold text-[#0F2926]">{totals.total}</p>
+                    </div>
+                    <div className="rounded-2xl border border-emerald-200 bg-emerald-50/60 p-3">
+                      <p className="text-[10px] font-semibold uppercase text-emerald-700">Available</p>
+                      <p className="mt-1 text-lg font-bold text-emerald-900">{totals.available}</p>
+                    </div>
+                    <div className="rounded-2xl border border-amber-200 bg-amber-50/60 p-3">
+                      <p className="text-[10px] font-semibold uppercase text-amber-700">Occupied</p>
+                      <p className="mt-1 text-lg font-bold text-amber-900">{totals.occupied}</p>
+                    </div>
+                    <div className="rounded-2xl border border-rose-200 bg-rose-50/60 p-3">
+                      <p className="text-[10px] font-semibold uppercase text-rose-700">Maintenance</p>
+                      <p className="mt-1 text-lg font-bold text-rose-900">{totals.maintenance}</p>
+                    </div>
+                    <div className="rounded-2xl border border-stone-200 bg-stone-100/80 p-3">
+                      <p className="text-[10px] font-semibold uppercase text-stone-500">Inactive</p>
+                      <p className="mt-1 text-lg font-bold text-stone-700">{totals.inactive}</p>
+                    </div>
+                  </div>
+
+                  {items.length === 0 ? (
+                    <div className="mt-4 rounded-2xl border border-dashed border-stone-300 bg-[#FAF8F5] p-6 text-center text-xs text-stone-500">
+                      No room categories match your current search or filter.
+                    </div>
+                  ) : (
+                    <div className="mt-4 overflow-x-auto">
+                      <table className="w-full text-left text-xs">
+                        <thead>
+                          <tr className="border-b border-stone-200 text-[10px] font-semibold uppercase tracking-wider text-stone-500">
+                            <th className="py-2.5 pr-3">Category</th>
+                            <th className="py-2.5 px-2">Base Price</th>
+                            <th className="py-2.5 px-2 text-center">Total</th>
+                            <th className="py-2.5 px-2 text-center">Active</th>
+                            <th className="py-2.5 px-2 text-center">Available</th>
+                            <th className="py-2.5 px-2 text-center">Occupied</th>
+                            <th className="py-2.5 px-2 text-center">Maint.</th>
+                            <th className="py-2.5 px-2 text-center">Inactive</th>
+                            <th className="py-2.5 px-2 text-center">Occupancy</th>
+                            <th className="py-2.5 pl-2 text-right">Details</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-stone-100">
+                          {items.map((item) => {
+                            const matchedRt = data?.roomTypes.find((rt) => rt._id === item.roomTypeId);
+                            return (
+                              <tr key={item.roomTypeId} className="hover:bg-[#FAF8F5]">
+                                <td className="py-2.5 pr-3">
+                                  <p className="font-semibold text-[#0F2926]">{item.name}</p>
+                                  <p className="text-[11px] capitalize text-stone-500">{item.category}</p>
+                                </td>
+                                <td className="py-2.5 px-2 font-semibold text-[#0F2926]">
+                                  {formatCurrencyExact(item.basePrice)}
+                                </td>
+                                <td className="py-2.5 px-2 text-center font-medium">{item.totalRooms}</td>
+                                <td className="py-2.5 px-2 text-center">{item.activeRooms}</td>
+                                <td className="py-2.5 px-2 text-center text-emerald-700 font-semibold">
+                                  {item.availableRooms}
+                                </td>
+                                <td className="py-2.5 px-2 text-center text-amber-700 font-semibold">
+                                  {item.occupiedRooms}
+                                </td>
+                                <td className="py-2.5 px-2 text-center text-rose-700">
+                                  {item.maintenanceRooms}
+                                </td>
+                                <td className="py-2.5 px-2 text-center text-stone-500">
+                                  {item.inactiveRooms}
+                                </td>
+                                <td className="py-2.5 px-2 text-center font-semibold text-[#0F2926]">
+                                  {item.occupancyPercentage}%
+                                </td>
+                                <td className="py-2.5 pl-2 text-right">
+                                  {matchedRt && (
+                                    <button
+                                      type="button"
+                                      onClick={() => openEditModal(matchedRt)}
+                                      className="rounded-full border border-stone-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-[#0F2926] hover:bg-stone-100 cursor-pointer"
+                                    >
+                                      Details
+                                    </button>
+                                  )}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </>
+              );
+            })()}
           </div>
         </>
       )}
