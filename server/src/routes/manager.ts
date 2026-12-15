@@ -1,9 +1,7 @@
-Here is the full resolved `server/src/routes/manager.ts` combining `feat/manager-seasonal-rate-templates` and `main`:
+Here is the full resolved `server/src/routes/manager.ts` combining `feat/manager-pricing-calendar` and `main` (with all conflict markers, including the stray `>>>>>>> main` in `POST /rate-templates/:id/apply`, removed):
 
-- **Kept both model imports:** `RateTemplate` and `ResortEvent` (plus `accessibilityFeaturesSchema`).
-- **Untangled the interleaved `rate-templates` vs `events` routes** and preserved every route from both branches:
-  - From `main`: `GET /pricing-conflicts`, `POST /pricing-simulate`, `GET /low-inventory`, `POST /rooms/bulk-import`, `PATCH /rooms/bulk-edit`, `GET /maintenance-calendar`, and `/events` (`GET`, `POST`, `PATCH`, `DELETE`)
-  - From `feat/manager-seasonal-rate-templates`: `/rate-templates` (`GET`, `POST`, `PATCH /:id`, `DELETE /:id`, `POST /:id/apply`)
+- **Added from `feat/manager-pricing-calendar`:** `GET /pricing-schedule`
+- **Kept from `main`:** `GET /pricing-conflicts`, `POST /pricing-simulate`, `GET /low-inventory`, `POST /rooms/bulk-import`, `PATCH /rooms/bulk-edit`, `GET /maintenance-calendar`, `/events` (`GET`, `POST`, `PATCH`, `DELETE`), and `/rate-templates` (`GET`, `POST`, `PATCH`, `DELETE`, `POST /:id/apply`)
 
 Replace the entire file (`Ctrl+A` then `Ctrl+V`):
 
@@ -1328,6 +1326,83 @@ router.get(
       byRoomType,
       daily,
     });
+  })
+);
+
+router.get(
+  '/pricing-schedule',
+  asyncHandler(async (req, res) => {
+    const requestedResortId = req.query.resortId as string | undefined;
+    if (
+      req.user?.role !== 'admin' &&
+      requestedResortId &&
+      req.user?.assignedResortId &&
+      requestedResortId !== req.user.assignedResortId
+    ) {
+      throw new AppError(403, 'You can only view pricing schedules for your assigned resort');
+    }
+    const resortId = getScopedResortId(req, requestedResortId);
+    const filter: Record<string, unknown> = {};
+    if (resortId) filter.resortId = resortId;
+
+    const startStr = req.query.startDate as string | undefined;
+    const endStr = req.query.endDate as string | undefined;
+    if (startStr && endStr) {
+      const s = new Date(`${startStr}T00:00:00.000Z`);
+      const e = new Date(`${endStr}T00:00:00.000Z`);
+      if (Number.isNaN(s.getTime()) || Number.isNaN(e.getTime()) || s > e) {
+        throw new AppError(400, 'Invalid date range.');
+      }
+      filter.startDate = { $lte: e };
+      filter.endDate = { $gte: s };
+    }
+
+    const rules = await PricingRule.find(filter)
+      .populate('roomTypeId', 'name')
+      .sort({ startDate: 1 })
+      .lean();
+
+    const todayStart = new Date(`${new Date().toISOString().slice(0, 10)}T00:00:00.000Z`);
+    const statusFilter = (req.query.status as string | undefined) || 'all';
+    const roomTypeFilter = req.query.roomTypeId as string | undefined;
+
+    const mapped = rules
+      .map((r) => {
+        const s = new Date(r.startDate);
+        const e = new Date(r.endDate);
+        const rtId = r.roomTypeId
+          ? String((r.roomTypeId as { _id?: unknown })._id ?? r.roomTypeId)
+          : null;
+        const roomTypeName = r.roomTypeId
+          ? ((r.roomTypeId as { name?: string }).name || 'Category')
+          : 'All Categories';
+
+        let scheduleStatus: 'active' | 'upcoming' | 'paused' | 'expired';
+        if (!r.active) scheduleStatus = 'paused';
+        else if (e < todayStart) scheduleStatus = 'expired';
+        else if (s > todayStart) scheduleStatus = 'upcoming';
+        else scheduleStatus = 'active';
+
+        return {
+          id: r._id.toString(),
+          title: r.title,
+          roomTypeId: rtId,
+          roomTypeName,
+          startDate: s.toISOString().slice(0, 10),
+          endDate: e.toISOString().slice(0, 10),
+          multiplier: r.multiplier,
+          fixedAdjustment: r.fixedAdjustment,
+          active: r.active,
+          scheduleStatus,
+        };
+      })
+      .filter((r) => {
+        if (roomTypeFilter && r.roomTypeId && r.roomTypeId !== roomTypeFilter) return false;
+        if (statusFilter !== 'all' && r.scheduleStatus !== statusFilter) return false;
+        return true;
+      });
+
+    res.json({ rules: mapped });
   })
 );
 
