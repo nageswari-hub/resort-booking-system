@@ -1,22 +1,9 @@
-Ran check git branches and refs
-Analyzed manager.ts:L1-800
-Analyzed manager.ts:L801-1600
-Analyzed manager.ts:L1601-1703
-Ran check git log for manager.ts
-Ran inspect older manager.ts commits and ResortEvent model
-Ran inspect original room-type-performance and booking-pickup-pace commits
-Ran inspect original lead-time-report and cancellation-analytics commits
-Ran check TypeScript build on main · Exited with code 1
+Here is the full resolved `server/src/routes/manager.ts` with all `feat/manager-pricing-conflicts` vs `main` conflict markers (including the stray `>>>>>>> main` inside `DELETE /events/:id`) removed and both sets of routes preserved:
 
-Here is the fully resolved `server/src/routes/manager.ts`.
+- **Kept from `feat/manager-pricing-conflicts`:** `GET /pricing-conflicts`, `POST /pricing-simulate`
+- **Kept from `main` / previous merge:** `GET /room-type-performance`, `GET /booking-pickup-pace`, `GET /lead-time-report`, `GET /cancellation-analytics`, `GET /low-inventory`, `POST /rooms/bulk-import`, `PATCH /rooms/bulk-edit`, `GET /maintenance-calendar`, and `/events` (`GET`, `POST`, `PATCH`, `DELETE`)
 
-Two things were fixed in this resolution:
-1. **Resolved the `feat/manager-event-calendar` vs `main` conflicts:** Git had interleaved shared boilerplate (`asyncHandler`, `targetResortId`, closing `});`) across unrelated routes. Both sets of routes are now cleanly separated and preserved:
-   - From `main`: `GET /low-inventory`, `POST /rooms/bulk-import`, `PATCH /rooms/bulk-edit`, `GET /maintenance-calendar`
-   - From `feat/manager-event-calendar`: `GET /events`, `POST /events`, `PATCH /events/:id`, `DELETE /events/:id`
-2. **Untangled 4 already-broken routes inherited from `main`:** In the pasted file (and currently in [server/src/routes/manager.ts](file:///d:/resortbooking/server/src/routes/manager.ts#L842-L1230)), `/room-type-performance` + `/booking-pickup-pace` and `/lead-time-report` + `/cancellation-analytics` were previously mis-merged into each other with invalid TypeScript syntax. They are restored into 4 separate valid handlers matching commits `2801681`, `d7d10b7`, `30cff6c`, and `4465df1`.
-
-*(I did not modify your local [server/src/routes/manager.ts](file:///d:/resortbooking/server/src/routes/manager.ts) on `main`, since `server/src/models/ResortEvent.ts` does not exist on `main` yet. Let me know if you also want me to fix those 4 broken routes directly on local `main`.)*
+Replace the entire file (`Ctrl+A` then `Ctrl+V`):
 
 ```ts
 import { Router } from 'express';
@@ -1333,6 +1320,245 @@ router.get(
       noShowRate,
       byRoomType,
       daily,
+    });
+  })
+);
+
+router.get(
+  '/pricing-conflicts',
+  asyncHandler(async (req, res) => {
+    const requestedResortId = req.query.resortId as string | undefined;
+    if (
+      req.user?.role !== 'admin' &&
+      requestedResortId &&
+      req.user?.assignedResortId &&
+      requestedResortId !== req.user.assignedResortId
+    ) {
+      throw new AppError(403, 'You can only analyze pricing conflicts for your assigned resort');
+    }
+    const resortId = getScopedResortId(req, requestedResortId);
+    const filter: Record<string, unknown> = {};
+    if (resortId) filter.resortId = resortId;
+
+    const statusFilter = (req.query.status as string | undefined) || 'all';
+    const roomTypeFilter = req.query.roomTypeId as string | undefined;
+    const startStr = req.query.startDate as string | undefined;
+    const endStr = req.query.endDate as string | undefined;
+
+    if (startStr && endStr) {
+      const s = new Date(`${startStr}T00:00:00.000Z`);
+      const e = new Date(`${endStr}T00:00:00.000Z`);
+      if (Number.isNaN(s.getTime()) || Number.isNaN(e.getTime()) || s > e) {
+        throw new AppError(400, 'Invalid date range.');
+      }
+      filter.startDate = { $lte: e };
+      filter.endDate = { $gte: s };
+    }
+
+    const rules = await PricingRule.find(filter)
+      .populate('roomTypeId', 'name')
+      .sort({ startDate: 1 })
+      .lean();
+
+    const now = new Date();
+    const filteredRules = rules.filter((r) => {
+      if (roomTypeFilter && r.roomTypeId) {
+        const rtId = typeof r.roomTypeId === 'object' && '_id' in r.roomTypeId
+          ? String(r.roomTypeId._id)
+          : String(r.roomTypeId);
+        if (rtId !== roomTypeFilter) return false;
+      }
+      if (statusFilter === 'active') return r.active && new Date(r.endDate) >= now;
+      if (statusFilter === 'paused') return !r.active;
+      if (statusFilter === 'expired') return new Date(r.endDate) < now;
+      return true;
+    });
+
+    const conflicts: Array<{
+      ruleA: { id: string; title: string; scope: string; startDate: string; endDate: string; active: boolean; multiplier: number; fixedAdjustment: number };
+      ruleB: { id: string; title: string; scope: string; startDate: string; endDate: string; active: boolean; multiplier: number; fixedAdjustment: number };
+      severity: 'high' | 'medium' | 'low';
+      reason: string;
+      precedenceNote: string;
+    }> = [];
+
+    for (let i = 0; i < filteredRules.length; i++) {
+      for (let j = i + 1; j < filteredRules.length; j++) {
+        const a = filteredRules[i];
+        const b = filteredRules[j];
+        const aStart = new Date(a.startDate);
+        const aEnd = new Date(a.endDate);
+        const bStart = new Date(b.startDate);
+        const bEnd = new Date(b.endDate);
+
+        if (aStart > bEnd || bStart > aEnd) continue;
+
+        const aRt = a.roomTypeId ? String((a.roomTypeId as { _id?: unknown })._id ?? a.roomTypeId) : null;
+        const bRt = b.roomTypeId ? String((b.roomTypeId as { _id?: unknown })._id ?? b.roomTypeId) : null;
+        if (aRt && bRt && aRt !== bRt) continue;
+
+        const bothExpired = aEnd < now && bEnd < now;
+        const bothActive = a.active && b.active && !bothExpired;
+        const severity: 'high' | 'medium' | 'low' = bothActive
+          ? 'high'
+          : bothExpired
+          ? 'low'
+          : 'medium';
+
+        const overlapStart = new Date(Math.max(aStart.getTime(), bStart.getTime())).toISOString().slice(0, 10);
+        const overlapEnd = new Date(Math.min(aEnd.getTime(), bEnd.getTime())).toISOString().slice(0, 10);
+        const scopeDesc = !aRt || !bRt ? 'resort-wide vs. category scope' : 'same room category';
+
+        conflicts.push({
+          ruleA: {
+            id: a._id.toString(),
+            title: a.title,
+            scope: aRt ? ((a.roomTypeId as { name?: string })?.name || 'Category') : 'All Categories',
+            startDate: aStart.toISOString().slice(0, 10),
+            endDate: aEnd.toISOString().slice(0, 10),
+            active: a.active,
+            multiplier: a.multiplier,
+            fixedAdjustment: a.fixedAdjustment,
+          },
+          ruleB: {
+            id: b._id.toString(),
+            title: b.title,
+            scope: bRt ? ((b.roomTypeId as { name?: string })?.name || 'Category') : 'All Categories',
+            startDate: bStart.toISOString().slice(0, 10),
+            endDate: bEnd.toISOString().slice(0, 10),
+            active: b.active,
+            multiplier: b.multiplier,
+            fixedAdjustment: b.fixedAdjustment,
+          },
+          severity,
+          reason: `Overlapping dates (${overlapStart} to ${overlapEnd}) on ${scopeDesc}.`,
+          precedenceNote: 'Active rules matching the stay date and room type apply in rule order.',
+        });
+      }
+    }
+
+    res.json({
+      totalRulesAnalyzed: filteredRules.length,
+      conflicts,
+    });
+  })
+);
+
+const simulatePricingSchema = z.object({
+  roomTypeId: z.string().min(1),
+  checkIn: z.string().min(1),
+  checkOut: z.string().min(1),
+  proposedRule: z.object({
+    title: z.string().trim().min(1).max(100).default('Proposed Rule'),
+    startDate: z.string().min(1),
+    endDate: z.string().min(1),
+    multiplier: z.number().min(0.3).max(5.0),
+    fixedAdjustment: z.number().default(0),
+  }),
+});
+
+router.post(
+  '/pricing-simulate',
+  validateBody(simulatePricingSchema),
+  asyncHandler(async (req, res) => {
+    const roomType = await RoomType.findById(req.body.roomTypeId).lean();
+    if (!roomType) throw new AppError(404, 'Room category not found.');
+
+    if (
+      req.user?.role !== 'admin' &&
+      (!req.user?.assignedResortId || roomType.resortId.toString() !== req.user.assignedResortId)
+    ) {
+      throw new AppError(403, 'You can only simulate pricing for your assigned resort');
+    }
+
+    const checkIn = new Date(`${req.body.checkIn}T00:00:00.000Z`);
+    const checkOut = new Date(`${req.body.checkOut}T00:00:00.000Z`);
+    const propStart = new Date(`${req.body.proposedRule.startDate}T00:00:00.000Z`);
+    const propEnd = new Date(`${req.body.proposedRule.endDate}T00:00:00.000Z`);
+
+    if (
+      Number.isNaN(checkIn.getTime()) ||
+      Number.isNaN(checkOut.getTime()) ||
+      Number.isNaN(propStart.getTime()) ||
+      Number.isNaN(propEnd.getTime())
+    ) {
+      throw new AppError(400, 'Invalid date format. Use YYYY-MM-DD.');
+    }
+    if (checkIn >= checkOut) {
+      throw new AppError(400, 'checkOut must be after checkIn.');
+    }
+    if (propStart > propEnd) {
+      throw new AppError(400, 'Proposed rule startDate must be before or equal to endDate.');
+    }
+
+    const nights = Math.round((checkOut.getTime() - checkIn.getTime()) / 86400000);
+    if (nights > 60) {
+      throw new AppError(400, 'Simulation window cannot exceed 60 nights.');
+    }
+
+    const activeRules = await PricingRule.find({
+      resortId: roomType.resortId,
+      active: true,
+      $or: [{ roomTypeId: null }, { roomTypeId: roomType._id }],
+    }).lean();
+
+    const perNight: Array<{
+      date: string;
+      existingPrice: number;
+      proposedPrice: number;
+      difference: number;
+    }> = [];
+
+    let existingTotal = 0;
+    let proposedTotal = 0;
+
+    for (let i = 0; i < nights; i++) {
+      const night = new Date(checkIn);
+      night.setUTCDate(night.getUTCDate() + i);
+      const dateStr = night.toISOString().slice(0, 10);
+
+      let existingPrice = roomType.basePrice;
+      for (const r of activeRules) {
+        if (night >= new Date(r.startDate) && night <= new Date(r.endDate)) {
+          existingPrice = existingPrice * r.multiplier + r.fixedAdjustment;
+        }
+      }
+      existingPrice = Math.max(1, Math.round(existingPrice * 100) / 100);
+
+      let proposedPrice = existingPrice;
+      if (night >= propStart && night <= propEnd) {
+        proposedPrice = Math.max(
+          1,
+          Math.round((existingPrice * req.body.proposedRule.multiplier + req.body.proposedRule.fixedAdjustment) * 100) / 100
+        );
+      }
+
+      existingTotal += existingPrice;
+      proposedTotal += proposedPrice;
+
+      perNight.push({
+        date: dateStr,
+        existingPrice,
+        proposedPrice,
+        difference: Math.round((proposedPrice - existingPrice) * 100) / 100,
+      });
+    }
+
+    existingTotal = Math.round(existingTotal * 100) / 100;
+    proposedTotal = Math.round(proposedTotal * 100) / 100;
+    const difference = Math.round((proposedTotal - existingTotal) * 100) / 100;
+    const percentageDifference =
+      existingTotal > 0 ? Math.round((difference / existingTotal) * 1000) / 10 : 0;
+
+    res.json({
+      isSimulation: true,
+      roomTypeName: roomType.name,
+      nights,
+      existingTotal,
+      proposedTotal,
+      difference,
+      percentageDifference,
+      perNight,
     });
   })
 );
