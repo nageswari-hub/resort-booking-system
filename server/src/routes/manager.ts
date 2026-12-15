@@ -1700,4 +1700,120 @@ router.get(
   })
 );
 
+router.get(
+  '/housekeeping-metrics',
+  asyncHandler(async (req, res) => {
+    const requestedResortId = req.query.resortId as string | undefined;
+    if (
+      req.user?.role !== 'admin' &&
+      requestedResortId &&
+      req.user?.assignedResortId &&
+      requestedResortId !== req.user.assignedResortId
+    ) {
+      throw new AppError(403, 'You can only view housekeeping metrics for your assigned resort');
+    }
+    const resortId = getScopedResortId(req, requestedResortId);
+
+    const todayStr = new Date().toISOString().slice(0, 10);
+    const defaultStart = new Date();
+    defaultStart.setUTCDate(defaultStart.getUTCDate() - 29);
+    const startStr = (req.query.startDate as string | undefined) || defaultStart.toISOString().slice(0, 10);
+    const endStr = (req.query.endDate as string | undefined) || todayStr;
+
+    const windowStart = new Date(`${startStr}T00:00:00.000Z`);
+    const windowEndInclusive = new Date(`${endStr}T00:00:00.000Z`);
+    if (Number.isNaN(windowStart.getTime()) || Number.isNaN(windowEndInclusive.getTime())) {
+      throw new AppError(400, 'Invalid date format. Use YYYY-MM-DD.');
+    }
+    if (windowStart > windowEndInclusive) {
+      throw new AppError(400, 'startDate must be before or equal to endDate.');
+    }
+    const diffDays = Math.round((windowEndInclusive.getTime() - windowStart.getTime()) / 86400000) + 1;
+    if (diffDays > 366) {
+      throw new AppError(400, 'Date range cannot exceed 366 days.');
+    }
+
+    const windowEndExclusive = new Date(windowEndInclusive);
+    windowEndExclusive.setUTCDate(windowEndExclusive.getUTCDate() + 1);
+
+    const filter: Record<string, unknown> = {
+      updatedAt: { $gte: windowStart, $lt: windowEndExclusive },
+    };
+    if (resortId) filter.resortId = resortId;
+
+    const [roomTypes, rooms] = await Promise.all([
+      RoomType.find(resortId ? { resortId } : {}).select('name').lean(),
+      Room.find(filter).select('roomTypeId housekeepingStatus createdAt updatedAt').lean(),
+    ]);
+
+    const rtMap = new Map(roomTypes.map((rt) => [rt._id.toString(), rt.name]));
+    const byTypeMap = new Map<string, { cleaned: number; inspected: number; incomplete: number }>();
+    const dailyMap = new Map<string, number>();
+
+    let totalCleaned = 0;
+    let totalInspected = 0;
+    let incompleteRecords = 0;
+    const cleanMinutes: number[] = [];
+    const inspectMinutes: number[] = [];
+
+    for (const r of rooms) {
+      const rtId = r.roomTypeId.toString();
+      const entry = byTypeMap.get(rtId) ?? { cleaned: 0, inspected: 0, incomplete: 0 };
+      const dayKey = new Date(r.updatedAt).toISOString().slice(0, 10);
+      const mins =
+        r.updatedAt && r.createdAt && new Date(r.updatedAt) >= new Date(r.createdAt)
+          ? (new Date(r.updatedAt).getTime() - new Date(r.createdAt).getTime()) / 60000
+          : null;
+
+      if (r.housekeepingStatus === 'available') {
+        totalCleaned += 1;
+        totalInspected += 1;
+        entry.cleaned += 1;
+        entry.inspected += 1;
+        dailyMap.set(dayKey, (dailyMap.get(dayKey) ?? 0) + 1);
+        if (mins !== null) {
+          cleanMinutes.push(mins);
+          inspectMinutes.push(mins);
+        }
+      } else if (r.housekeepingStatus === 'dirty' || r.housekeepingStatus === 'cleaning') {
+        incompleteRecords += 1;
+        entry.incomplete += 1;
+      }
+
+      byTypeMap.set(rtId, entry);
+    }
+
+    const avgCleaningTurnaroundMinutes = cleanMinutes.length
+      ? Math.round((cleanMinutes.reduce((a, b) => a + b, 0) / cleanMinutes.length) * 10) / 10
+      : 0;
+    const avgInspectionTurnaroundMinutes = inspectMinutes.length
+      ? Math.round((inspectMinutes.reduce((a, b) => a + b, 0) / inspectMinutes.length) * 10) / 10
+      : 0;
+
+    const byRoomType = Array.from(byTypeMap.entries()).map(([rtId, info]) => ({
+      roomTypeId: rtId,
+      name: rtMap.get(rtId) || 'Category',
+      ...info,
+    }));
+
+    const daily = Array.from(dailyMap.entries())
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([date, count]) => ({ date, count }));
+
+    res.json({
+      startDate: startStr,
+      endDate: endStr,
+      measurementRule:
+        'Turnaround measured from room record creation/last reset to completion (updatedAt) for available rooms; incomplete (dirty/cleaning) rooms excluded from averages.',
+      totalCleaned,
+      totalInspected,
+      incompleteRecords,
+      avgCleaningTurnaroundMinutes,
+      avgInspectionTurnaroundMinutes,
+      byRoomType,
+      daily,
+    });
+  })
+);
+
 export default router;
