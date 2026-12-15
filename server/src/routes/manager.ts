@@ -1,28 +1,8 @@
-Ran locate pasted file in transcript
-Ran check transcript lines 68-71
-Ran extract conflicted paste to scratch
-Ran save user paste and find conflicts
-Analyzed manager_conflicted.txt:L1-20
-Analyzed manager_conflicted.txt:L2145-2310
-Analyzed manager_conflicted.txt:L2780-2813
-Ran assemble resolved manager.ts in scratch
-Ran check TypeScript syntax of resolved file · Exited with code 1
-Analyzed manager_resolved.ts:L1-10
-Analyzed manager_resolved.ts:L2150-2315
-Analyzed manager_resolved.ts:L2785-2810
-Analyzed manager_resolved.ts:L1-800
-Analyzed manager_resolved.ts:L801-1600
-Analyzed manager_resolved.ts:L1601-2154
-Analyzed manager_resolved.ts:L2316-2784
-Re-assemble resolved file cleanly in UTF-8
-Analyzed manager_conflicted.txt:L1140-1160
-Analyzed manager_conflicted.txt:L1805-1825
-Analyzed manager_conflicted.txt:L2510-2535
-
-Resolved `server/src/routes/manager.ts` (`feat/manager-housekeeping-metrics` + `main` routes all preserved; replace entire file):
+Resolved `server/src/routes/manager.ts` (`feat/manager-ticket-workload-report` + `main` routes all preserved; replace entire file):
 
 ```ts
 import { Router } from 'express';
+import { ServiceRequest } from '../models/ServiceRequest.js';
 import mongoose from 'mongoose';
 import { OccupancyThreshold } from '../models/OccupancyThreshold.js';
 import fs from 'fs/promises';
@@ -2171,6 +2151,119 @@ router.get(
       endDate: endStr,
       maintenanceRooms,
       dailyCapacity,
+    });
+  })
+);
+
+function computeMedian(values: number[]): number {
+  if (values.length === 0) return 0;
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  const med = sorted.length % 2 !== 0 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+  return Math.round(med * 10) / 10;
+}
+
+router.get(
+  '/ticket-workload',
+  asyncHandler(async (req, res) => {
+    const requestedResortId = req.query.resortId as string | undefined;
+    if (
+      req.user?.role !== 'admin' &&
+      requestedResortId &&
+      req.user?.assignedResortId &&
+      requestedResortId !== req.user.assignedResortId
+    ) {
+      throw new AppError(403, 'You can only view ticket workload for your assigned resort');
+    }
+    const resortId = getScopedResortId(req, requestedResortId);
+
+    const todayStr = new Date().toISOString().slice(0, 10);
+    const defaultStart = new Date();
+    defaultStart.setUTCDate(defaultStart.getUTCDate() - 29);
+    const startStr = (req.query.startDate as string | undefined) || defaultStart.toISOString().slice(0, 10);
+    const endStr = (req.query.endDate as string | undefined) || todayStr;
+
+    const windowStart = new Date(`${startStr}T00:00:00.000Z`);
+    const windowEndInclusive = new Date(`${endStr}T00:00:00.000Z`);
+    if (Number.isNaN(windowStart.getTime()) || Number.isNaN(windowEndInclusive.getTime())) {
+      throw new AppError(400, 'Invalid date format. Use YYYY-MM-DD.');
+    }
+    if (windowStart > windowEndInclusive) {
+      throw new AppError(400, 'startDate must be before or equal to endDate.');
+    }
+    const diffDays = Math.round((windowEndInclusive.getTime() - windowStart.getTime()) / 86400000) + 1;
+    if (diffDays > 366) {
+      throw new AppError(400, 'Date range cannot exceed 366 days.');
+    }
+
+    const windowEndExclusive = new Date(windowEndInclusive);
+    windowEndExclusive.setUTCDate(windowEndExclusive.getUTCDate() + 1);
+
+    const filter: Record<string, unknown> = {
+      createdAt: { $gte: windowStart, $lt: windowEndExclusive },
+    };
+    if (resortId) filter.resortId = resortId;
+
+    const tickets = await ServiceRequest.find(filter)
+      .select('priority status createdAt updatedAt')
+      .lean();
+
+    const priorityMap = new Map<string, { count: number; hours: number[] }>();
+    const statusMap = new Map<string, number>();
+    const dailyMap = new Map<string, number>();
+    const allHours: number[] = [];
+
+    for (const t of tickets) {
+      const prio = (t as { priority?: string }).priority || 'medium';
+      const st = t.status || 'open';
+      const dayKey = new Date(t.createdAt).toISOString().slice(0, 10);
+
+      statusMap.set(st, (statusMap.get(st) ?? 0) + 1);
+      dailyMap.set(dayKey, (dailyMap.get(dayKey) ?? 0) + 1);
+
+      const entry = priorityMap.get(prio) ?? { count: 0, hours: [] };
+      entry.count += 1;
+
+      if ((st === 'completed' || st === 'resolved') && t.updatedAt && t.createdAt) {
+        const hrs = Math.max(0, (new Date(t.updatedAt).getTime() - new Date(t.createdAt).getTime()) / 3600000);
+        entry.hours.push(hrs);
+        allHours.push(hrs);
+      }
+      priorityMap.set(prio, entry);
+    }
+
+    const byPriority = Array.from(priorityMap.entries()).map(([priority, info]) => {
+      const avg = info.hours.length
+        ? Math.round((info.hours.reduce((a, b) => a + b, 0) / info.hours.length) * 10) / 10
+        : 0;
+      return {
+        priority,
+        count: info.count,
+        resolvedCount: info.hours.length,
+        avgCompletionHours: avg,
+        medianCompletionHours: computeMedian(info.hours),
+      };
+    });
+
+    const byStatus = Array.from(statusMap.entries()).map(([status, count]) => ({ status, count }));
+    const daily = Array.from(dailyMap.entries())
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([date, count]) => ({ date, count }));
+
+    const overallAvgCompletionHours = allHours.length
+      ? Math.round((allHours.reduce((a, b) => a + b, 0) / allHours.length) * 10) / 10
+      : 0;
+
+    res.json({
+      startDate: startStr,
+      endDate: endStr,
+      workloadRule: 'Unique tickets grouped by createdAt (UTC); completion = updatedAt - createdAt for completed/resolved tickets.',
+      totalTickets: tickets.length,
+      overallAvgCompletionHours,
+      overallMedianCompletionHours: computeMedian(allHours),
+      byPriority,
+      byStatus,
+      daily,
     });
   })
 );
