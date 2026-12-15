@@ -8,6 +8,7 @@ export interface IRoom extends Document {
   roomNumber: string;
   floor: number;
   housekeepingStatus: HousekeepingStatus;
+  assignedTo?: Types.ObjectId | null;
   isActive: boolean;
   notes?: string;
   createdAt: Date;
@@ -26,6 +27,7 @@ const roomSchema = new Schema<IRoom>(
       default: 'available',
     },
     isActive: { type: Boolean, default: true },
+    assignedTo: { type: Schema.Types.ObjectId, ref: 'User', default: null, select: false },
     notes: { type: String, default: '' },
   },
   { timestamps: true }

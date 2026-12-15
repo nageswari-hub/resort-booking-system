@@ -771,6 +771,9 @@ router.patch(
       }
     }
 
+    if (req.body.isActive === false || (req.body.housekeepingStatus && !['dirty', 'cleaning'].includes(req.body.housekeepingStatus))) {
+      req.body.assignedTo = null;
+    }
     const room = await Room.findByIdAndUpdate(req.params.id, req.body, {
       new: true,
       runValidators: true,

@@ -37,6 +37,7 @@ import { Booking, RoomUnit, ServiceRequestItem } from '../types';
 
 interface StaffUser {
   _id: string;
+  assignedResortId?: string;
   fullName: string;
   email: string;
 }
@@ -102,11 +103,29 @@ interface FilterState extends Readonly<typeof emptyRoomFilters> {
 
 interface RoomCardProps {
   room: RoomUnit;
+  staffUsers: StaffUser[];
+  onAssign: (roomId: string, assignedTo: string) => Promise<void>;
   onStatusChange: (roomId: string, status: RoomUnit['housekeepingStatus']) => void;
   onNotesChange: (roomId: string, notes: string) => void;
 }
 
-function RoomCard({ room, onStatusChange, onNotesChange }: RoomCardProps) {
+function RoomCard({ room, staffUsers, onAssign, onStatusChange, onNotesChange }: RoomCardProps) {
+  const [assigning, setAssigning] = useState(false);
+  const [assignmentError, setAssignmentError] = useState('');
+  const resortId = typeof room.resortId === 'string' ? room.resortId : room.resortId?._id;
+  const staff = staffUsers.filter(user => user.assignedResortId === resortId);
+  const assignee = staff.find(user => user._id === room.assignedTo);
+  const assignCleaning = async (id: string) => {
+    setAssigning(true);
+    setAssignmentError('');
+    try {
+      await onAssign(room._id, id);
+    } catch (error) {
+      setAssignmentError(error instanceof Error ? error.message : 'Could not assign cleaning.');
+    } finally {
+      setAssigning(false);
+    }
+  };
   const [editingNotes, setEditingNotes] = useState(false);
   const [notesInput, setNotesInput] = useState(room.notes || '');
 
@@ -143,6 +162,28 @@ function RoomCard({ room, onStatusChange, onNotesChange }: RoomCardProps) {
         </div>
         <StatusBadge status={room.housekeepingStatus} />
       </div>
+
+      {(room.housekeepingStatus === 'dirty' || room.housekeepingStatus === 'cleaning') && (
+        <div className="mt-4 border-t border-stone-100 pt-3">
+          <div className="flex items-center justify-between gap-2 text-xs font-semibold text-stone-600">
+            Cleaning task
+            <StatusBadge status={room.housekeepingStatus === 'cleaning' ? 'in_progress' : room.assignedTo ? 'assigned' : 'pending'} />
+          </div>
+          {room.housekeepingStatus === 'dirty' || room.assignedTo ? (
+            <select
+              aria-label={`Cleaning staff for room ${room.roomNumber}`}
+              disabled={assigning || !staff.length}
+              value={assignee?._id || ''}
+              onChange={event => assignCleaning(event.target.value)}
+              className="mt-2 w-full cursor-pointer rounded-full border border-stone-300 bg-white px-3 py-2 text-sm text-[#0F2926] disabled:opacity-60"
+            >
+              <option value="" disabled>{!staff.length ? 'No staff available' : room.assignedTo ? 'Reassign cleaning' : 'Assign cleaning'}</option>
+              {staff.map(user => <option key={user._id} value={user._id}>{user.fullName}</option>)}
+            </select>
+          ) : <p className="mt-2 text-sm text-stone-500">Unassigned</p>}
+          {assignmentError && <p role="alert" className="mt-2 text-xs text-rose-700">{assignmentError}</p>}
+        </div>
+      )}
 
       {/* Notes Section */}
       <div className="mt-4 border-t border-stone-100 pt-3">
@@ -342,21 +383,10 @@ export function StaffDashboard() {
     setPendingCheckOut(null);
   };
 
-  const handleRoomStatus = async (
-    roomId: string,
-    housekeepingStatus: RoomUnit['housekeepingStatus']
-  ) => {
+  const updateRoom = async (roomId: string, changes: Partial<Pick<RoomUnit, 'housekeepingStatus' | 'notes' | 'assignedTo'>>) => {
     await apiRequest(`/staff/rooms/${roomId}/status`, {
       method: 'PATCH',
-      body: JSON.stringify({ housekeepingStatus }),
-    });
-    await loadOverview();
-  };
-
-  const handleRoomNotes = async (roomId: string, notes: string) => {
-    await apiRequest(`/staff/rooms/${roomId}/status`, {
-      method: 'PATCH',
-      body: JSON.stringify({ notes }),
+      body: JSON.stringify(changes),
     });
     await loadOverview();
   };
@@ -980,8 +1010,10 @@ export function StaffDashboard() {
             <RoomCard
               key={room._id}
               room={room}
-              onStatusChange={handleRoomStatus}
-              onNotesChange={handleRoomNotes}
+              staffUsers={data?.staffUsers ?? []}
+              onAssign={(id, assignedTo) => updateRoom(id, { assignedTo })}
+              onStatusChange={(id, housekeepingStatus) => updateRoom(id, { housekeepingStatus })}
+              onNotesChange={(id, notes) => updateRoom(id, { notes })}
             />
           ))}
         </div>
