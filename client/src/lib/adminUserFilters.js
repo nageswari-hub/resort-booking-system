@@ -1,16 +1,16 @@
 export const adminUserRoles = ['guest', 'staff', 'manager', 'admin'];
 
-export function filterAdminUsers(users, { search = '', role = 'all', status = 'all' } = {}) {
-  const query = search.trim().toLowerCase();
+export function buildAdminUserQuery({ page, pageSize = 10, search = '', role = 'all', status = 'all' }) {
+  const params = new URLSearchParams({ page: String(page), pageSize: String(pageSize) });
+  if (search.trim()) params.set('search', search.trim());
+  if (role !== 'all') params.set('role', role);
+  if (status !== 'all') params.set('status', status);
+  return params.toString();
+}
 
-  return users.filter((user) => {
-    const matchesSearch =
-      !query ||
-      user.fullName.toLowerCase().includes(query) ||
-      user.email.toLowerCase().includes(query);
-    const matchesRole = role === 'all' || user.role === role;
-    const matchesStatus =
-      status === 'all' || (status === 'active' ? user.isActive : !user.isActive);
-    return matchesSearch && matchesRole && matchesStatus;
-  });
+export function sortAdminUsers(users, direction = 'asc') {
+  const multiplier = direction === 'desc' ? -1 : 1;
+  return [...users].sort(
+    (left, right) => multiplier * left.fullName.localeCompare(right.fullName, undefined, { sensitivity: 'base' })
+  );
 }

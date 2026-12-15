@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { Booking } from '../models/Booking.js';
 import { asyncHandler, AppError } from '../middleware/errorHandler.js';
-import { requireAuth } from '../middleware/auth.js';
+import { requireAuth, requireRole } from '../middleware/auth.js';
 import { validateBody } from '../middleware/validate.js';
 import { createAtomicBooking } from '../services/availability.js';
 import { recordAudit } from '../services/audit.js';
@@ -19,9 +19,11 @@ const createBookingSchema = z.object({
   specialRequests: z.string().max(500).optional(),
 });
 
-const updateBookingSchema = z.object({
-  specialRequests: z.string().max(500).optional(),
-});
+const updateBookingSchema = z
+  .object({
+    specialRequests: z.string().trim().max(500),
+  })
+  .strict();
 
 router.use(requireAuth);
 
@@ -77,24 +79,33 @@ router.post(
 
 router.patch(
   '/:id',
+  requireRole('guest'),
   validateBody(updateBookingSchema),
   asyncHandler(async (req, res) => {
     const booking = await Booking.findById(req.params.id);
     if (!booking) throw new AppError(404, 'Booking not found.');
 
-    if (booking.guestId.toString() !== req.user!.userId && req.user!.role === 'guest') {
+    if (booking.guestId.toString() !== req.user!.userId) {
       throw new AppError(403, 'You can only update your own reservations.');
     }
-    if (booking.status === 'cancelled' || booking.status === 'checked_out') {
+    if (!['confirmed', 'checked_in'].includes(booking.status)) {
       throw new AppError(400, 'Cannot modify a cancelled or completed reservation.');
     }
 
-    if (typeof req.body.specialRequests === 'string') {
-      booking.specialRequests = req.body.specialRequests;
+    const updatedBooking = await Booking.findOneAndUpdate(
+      {
+        _id: booking._id,
+        guestId: req.user!.userId,
+        status: { $in: ['confirmed', 'checked_in'] },
+      },
+      { $set: { specialRequests: req.body.specialRequests } },
+      { new: true, runValidators: true }
+    );
+    if (!updatedBooking) {
+      throw new AppError(400, 'Cannot modify a cancelled or completed reservation.');
     }
-    await booking.save();
 
-    res.json({ booking });
+    res.json({ booking: updatedBooking });
   })
 );
 

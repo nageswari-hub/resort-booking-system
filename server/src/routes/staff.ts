@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { Booking } from '../models/Booking.js';
-import { Room } from '../models/Room.js';
+import { Room, HousekeepingStatus } from '../models/Room.js';
 import { ServiceRequest } from '../models/ServiceRequest.js';
 import { Resort } from '../models/Resort.js';
 import { User } from '../models/User.js';
@@ -13,9 +13,20 @@ import { recordAudit } from '../services/audit.js';
 const router = Router();
 router.use(requireAuth, requireRole('staff', 'manager', 'admin'));
 
+// Valid room status transitions
+const VALID_ROOM_TRANSITIONS: Record<HousekeepingStatus, HousekeepingStatus[]> = {
+  available: ['occupied', 'dirty', 'maintenance'],
+  occupied: ['dirty'], // Occupied rooms must be checked out first (becomes dirty)
+  dirty: ['cleaning', 'maintenance', 'available'],
+  cleaning: ['available', 'maintenance'],
+  maintenance: ['available', 'dirty'],
+};
+
 const updateRoomStatusSchema = z.object({
-  housekeepingStatus: z.enum(['available', 'occupied', 'dirty', 'cleaning', 'maintenance']),
+  housekeepingStatus: z.enum(['available', 'occupied', 'dirty', 'cleaning', 'maintenance']).optional(),
   notes: z.string().max(300).optional(),
+}).refine((data) => data.housekeepingStatus !== undefined || data.notes !== undefined, {
+  message: 'Either housekeepingStatus or notes must be provided',
 });
 
 const updateTicketSchema = z.object({
@@ -42,6 +53,10 @@ router.get(
     const ticketPriorityFilter = (req.query.ticketPriority as string) || '';
     const ticketStatusFilter = (req.query.ticketStatus as string) || '';
 
+    // Room filters
+    const roomStatusFilter = (req.query.roomStatus as string) || '';
+    const roomFloorFilter = (req.query.roomFloor as string) || '';
+
     // Build booking query (without search - we'll filter search in memory after populate)
     const bookingQuery: Record<string, unknown> = { ...resortFilter };
 
@@ -57,14 +72,15 @@ router.get(
     const startOfToday = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
     const endOfToday = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1));
 
+    const today = { $gte: startOfToday, $lt: endOfToday };
+    const arrivals = { ...resortFilter, checkIn: today, status: 'confirmed' };
+    const departures = { ...resortFilter, checkOut: today, status: 'checked_in' };
     if (viewFilter === 'arrivals') {
-      bookingQuery.checkIn = { $gte: startOfToday, $lt: endOfToday };
-      bookingQuery.status = 'confirmed';
+      Object.assign(bookingQuery, arrivals);
     } else if (viewFilter === 'in-house') {
       bookingQuery.status = 'checked_in';
     } else if (viewFilter === 'departures') {
-      bookingQuery.checkOut = { $gte: startOfToday, $lt: endOfToday };
-      bookingQuery.status = 'checked_in';
+      Object.assign(bookingQuery, departures);
     }
 
     // Search filter regex (for in-memory filtering after populate)
@@ -88,7 +104,21 @@ router.get(
 
     const staffResortFilter = resortId ? { assignedResortId: resortId } : {};
 
-    const [resorts, bookings, rooms, tickets, staffUsers] = await Promise.all([
+    // Keep daily totals independent of list filters and result limits.
+    const endOfWeek = new Date(startOfToday);
+    endOfWeek.setUTCDate(endOfWeek.getUTCDate() + 7);
+    const [upcomingArrivals, expectedDepartures, checkIns, checkouts, pendingTickets,
+      resorts, bookings, rooms, tickets, staffUsers] = await Promise.all([
+      Booking.find({ ...arrivals, checkIn: { $gte: startOfToday, $lt: endOfWeek } })
+        .select('bookingCode guestId roomId checkIn status')
+        .populate('guestId', 'fullName')
+        .populate('roomId', 'roomNumber')
+        .sort({ checkIn: 1, bookingCode: 1 })
+        .lean(),
+      Booking.countDocuments(departures),
+      Booking.countDocuments({ ...resortFilter, checkedInAt: today }),
+      Booking.countDocuments({ ...resortFilter, checkedOutAt: today }),
+      ServiceRequest.countDocuments({ ...resortFilter, status: { $ne: 'resolved' } }),
       Resort.find({ status: { $ne: 'archived' } }).select('name location').lean(),
       Booking.find(bookingQuery)
         .populate('guestId', 'fullName email phone')
@@ -118,6 +148,18 @@ router.get(
         .lean(),
     ]);
 
+    // Apply room filters in memory (since we need to filter after populate)
+    let filteredRooms = rooms;
+    if (roomStatusFilter && ['available', 'occupied', 'dirty', 'cleaning', 'maintenance'].includes(roomStatusFilter)) {
+      filteredRooms = rooms.filter((r: Record<string, unknown>) => r.housekeepingStatus === roomStatusFilter);
+    }
+    if (roomFloorFilter) {
+      const floorNum = parseInt(roomFloorFilter, 10);
+      if (!isNaN(floorNum)) {
+        filteredRooms = filteredRooms.filter((r: Record<string, unknown>) => r.floor === floorNum);
+      }
+    }
+
     // Apply search filter in memory (booking code OR guest name)
     let filteredBookings = bookings;
     if (search && searchFilter) {
@@ -134,11 +176,14 @@ router.get(
     // Apply limit after filtering
     filteredBookings = filteredBookings.slice(0, 80);
 
+    const expectedArrivals = upcomingArrivals.filter(b => b.checkIn < endOfToday).length;
     res.json({
       activeResortId: resortId || null,
+      upcomingArrivals,
+      operations: { expectedArrivals, expectedDepartures, checkIns, checkouts, pendingTickets },
       resorts,
       bookings: filteredBookings,
-      rooms,
+      rooms: filteredRooms,
       tickets,
       staffUsers,
       appliedFilters: {
@@ -148,6 +193,8 @@ router.get(
         ticketAssignee: ticketAssigneeFilter,
         ticketPriority: ticketPriorityFilter,
         ticketStatus: ticketStatusFilter,
+        roomStatus: roomStatusFilter,
+        roomFloor: roomFloorFilter,
       },
     });
   })
@@ -156,8 +203,19 @@ router.get(
 router.post(
   '/bookings/:id/check-in',
   asyncHandler(async (req, res) => {
-    const booking = await Booking.findById(req.params.id);
+    const booking = await Booking.findById(req.params.id)
+      .populate('guestId', 'fullName email phone')
+      .populate('roomTypeId', 'name category')
+      .populate('roomId', 'roomNumber floor housekeepingStatus')
+      .populate('resortId', 'name');
     if (!booking) throw new AppError(404, 'Booking not found.');
+
+    // Enforce resort scope for non-admin users
+    const userResortId = req.user?.assignedResortId;
+    const bookingResortId = booking.resortId?._id?.toString() || booking.resortId?.toString();
+    if (req.user?.role !== 'admin' && userResortId && bookingResortId !== userResortId) {
+      throw new AppError(403, 'Cannot check in bookings outside your assigned resort.');
+    }
 
     if (booking.status !== 'confirmed') {
       throw new AppError(400, `Cannot check in a booking in "${booking.status}" status.`);
@@ -177,15 +235,34 @@ router.post(
       details: `Checked in ${booking.bookingCode}`,
     });
 
-    res.json({ booking });
+    // Return populated booking for confirmation dialog details
+    const populatedBooking = await Booking.findById(booking._id)
+      .populate('guestId', 'fullName email phone')
+      .populate('roomTypeId', 'name category')
+      .populate('roomId', 'roomNumber floor housekeepingStatus')
+      .populate('resortId', 'name')
+      .lean();
+
+    res.json({ booking: populatedBooking });
   })
 );
 
 router.post(
   '/bookings/:id/check-out',
   asyncHandler(async (req, res) => {
-    const booking = await Booking.findById(req.params.id);
+    const booking = await Booking.findById(req.params.id)
+      .populate('guestId', 'fullName email phone')
+      .populate('roomTypeId', 'name category')
+      .populate('roomId', 'roomNumber floor housekeepingStatus')
+      .populate('resortId', 'name');
     if (!booking) throw new AppError(404, 'Booking not found.');
+
+    // Enforce resort scope for non-admin users
+    const userResortId = req.user?.assignedResortId;
+    const bookingResortId = booking.resortId?._id?.toString() || booking.resortId?.toString();
+    if (req.user?.role !== 'admin' && userResortId && bookingResortId !== userResortId) {
+      throw new AppError(403, 'Cannot check out bookings outside your assigned resort.');
+    }
 
     if (booking.status !== 'checked_in') {
       throw new AppError(400, `Cannot check out a booking in "${booking.status}" status.`);
@@ -205,7 +282,15 @@ router.post(
       details: `Checked out ${booking.bookingCode}; room marked dirty`,
     });
 
-    res.json({ booking });
+    // Return populated booking for confirmation dialog details
+    const populatedBooking = await Booking.findById(booking._id)
+      .populate('guestId', 'fullName email phone')
+      .populate('roomTypeId', 'name category')
+      .populate('roomId', 'roomNumber floor housekeepingStatus')
+      .populate('resortId', 'name')
+      .lean();
+
+    res.json({ booking: populatedBooking });
   })
 );
 
@@ -214,12 +299,44 @@ router.patch(
   validateBody(updateRoomStatusSchema),
   asyncHandler(async (req, res) => {
     const { housekeepingStatus, notes } = req.body;
+
+    // Fetch current room to validate transition and resort scope
+    const currentRoom = await Room.findById(req.params.id).populate('resortId', '_id name');
+    if (!currentRoom) throw new AppError(404, 'Room not found.');
+
+    // Enforce resort scope for non-admin users
+    const userResortId = req.user?.assignedResortId;
+    const roomResortId = currentRoom.resortId?._id?.toString() || currentRoom.resortId?.toString();
+    if (req.user?.role !== 'admin' && userResortId && roomResortId !== userResortId) {
+      throw new AppError(403, 'Cannot modify rooms outside your assigned resort.');
+    }
+
+    // Validate status transition if housekeepingStatus is being changed
+    if (housekeepingStatus !== undefined) {
+      const currentStatus = currentRoom.housekeepingStatus as HousekeepingStatus;
+      
+      // Prevent occupied rooms from being marked available directly
+      if (currentStatus === 'occupied' && housekeepingStatus === 'available') {
+        throw new AppError(400, 'Occupied rooms cannot be marked available directly. Check out the guest first.');
+      }
+
+      const allowedTransitions = VALID_ROOM_TRANSITIONS[currentStatus];
+      if (!allowedTransitions.includes(housekeepingStatus)) {
+        throw new AppError(
+          400,
+          `Invalid room status transition: "${currentStatus}" -> "${housekeepingStatus}". ` +
+            `Allowed transitions from ${currentStatus}: ${allowedTransitions.join(', ')}`
+        );
+      }
+    }
+
+    const updateData: Record<string, unknown> = {};
+    if (housekeepingStatus !== undefined) updateData.housekeepingStatus = housekeepingStatus;
+    if (typeof notes === 'string') updateData.notes = notes;
+
     const room = await Room.findByIdAndUpdate(
       req.params.id,
-      {
-        housekeepingStatus,
-        ...(typeof notes === 'string' ? { notes } : {}),
-      },
+      updateData,
       { new: true }
     )
       .populate('roomTypeId', 'name category')
@@ -227,12 +344,14 @@ router.patch(
 
     if (!room) throw new AppError(404, 'Room not found.');
 
+    const statusChange = housekeepingStatus !== undefined ? ` -> ${housekeepingStatus}` : '';
+    const notesChange = notes ? ` (notes: ${notes})` : '';
     await recordAudit({
       req,
       action: 'ROOM_STATUS_UPDATED',
       entityType: 'Room',
       entityId: room._id.toString(),
-      details: `Room ${room.roomNumber} -> ${housekeepingStatus}`,
+      details: `Room ${room.roomNumber}${statusChange}${notesChange}`,
     });
 
     res.json({ room });
