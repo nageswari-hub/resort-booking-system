@@ -1,13 +1,9 @@
-Here is the full resolved `server/src/routes/manager.ts` combining `feat/manager-pricing-calendar` and `main` (with all conflict markers, including the stray `>>>>>>> main` in `POST /rate-templates/:id/apply`, removed):
-
-- **Added from `feat/manager-pricing-calendar`:** `GET /pricing-schedule`
-- **Kept from `main`:** `GET /pricing-conflicts`, `POST /pricing-simulate`, `GET /low-inventory`, `POST /rooms/bulk-import`, `PATCH /rooms/bulk-edit`, `GET /maintenance-calendar`, `/events` (`GET`, `POST`, `PATCH`, `DELETE`), and `/rate-templates` (`GET`, `POST`, `PATCH`, `DELETE`, `POST /:id/apply`)
-
-Replace the entire file (`Ctrl+A` then `Ctrl+V`):
+Full resolved `server/src/routes/manager.ts` (`feat/manager-occupancy-alerts` + `main` routes all preserved). Replace the entire file (`Ctrl+A` then `Ctrl+V`):
 
 ```ts
 import { Router } from 'express';
 import mongoose from 'mongoose';
+import { OccupancyThreshold } from '../models/OccupancyThreshold.js';
 import fs from 'fs/promises';
 import path from 'path';
 import crypto from 'crypto';
@@ -2512,6 +2508,146 @@ router.post(
     });
 
     res.status(201).json({ preview: false, createdRules });
+  })
+);
+
+const thresholdSchema = z.object({
+  resortId: z.string().min(1).optional(),
+  warningThresholdPercent: z.number().min(1).max(100),
+  criticalThresholdPercent: z.number().min(1).max(100),
+  enabled: z.boolean().default(true),
+});
+
+router.get(
+  '/occupancy-alerts',
+  asyncHandler(async (req, res) => {
+    const requestedResortId = req.query.resortId as string | undefined;
+    if (
+      req.user?.role !== 'admin' &&
+      requestedResortId &&
+      req.user?.assignedResortId &&
+      requestedResortId !== req.user.assignedResortId
+    ) {
+      throw new AppError(403, 'You can only view occupancy alerts for your assigned resort');
+    }
+    const resortId = getScopedResortId(req, requestedResortId);
+    if (!resortId) {
+      return res.json({
+        threshold: { warningThresholdPercent: 80, criticalThresholdPercent: 95, enabled: true },
+        currentOccupancyPercent: 0,
+        alerts: [],
+      });
+    }
+
+    const todayStr = new Date().toISOString().slice(0, 10);
+    const dayStart = new Date(`${todayStr}T00:00:00.000Z`);
+    const dayEnd = new Date(dayStart);
+    dayEnd.setUTCDate(dayEnd.getUTCDate() + 1);
+
+    const [thresholdDoc, roomTypes, rooms, bookings] = await Promise.all([
+      OccupancyThreshold.findOne({ resortId }).lean(),
+      RoomType.find({ resortId }).select('name category').lean(),
+      Room.find({ resortId }).select('roomTypeId isActive housekeepingStatus').lean(),
+      Booking.find({
+        resortId,
+        status: { $in: ['pending', 'confirmed', 'checked_in'] },
+        checkIn: { $lt: dayEnd },
+        checkOut: { $gt: dayStart },
+      })
+        .select('roomTypeId')
+        .lean(),
+    ]);
+
+    const threshold = {
+      warningThresholdPercent: thresholdDoc?.warningThresholdPercent ?? 80,
+      criticalThresholdPercent: thresholdDoc?.criticalThresholdPercent ?? 95,
+      enabled: thresholdDoc?.enabled ?? true,
+    };
+
+    const sellableTotal = rooms.filter(
+      (r) => r.isActive !== false && r.housekeepingStatus !== 'maintenance'
+    ).length;
+    const currentOccupancyPercent =
+      sellableTotal > 0 ? Math.min(100, Math.round((bookings.length / sellableTotal) * 1000) / 10) : 0;
+
+    const alerts = roomTypes.map((rt) => {
+      const rtId = rt._id.toString();
+      const rtSellable = rooms.filter(
+        (r) =>
+          r.roomTypeId.toString() === rtId &&
+          r.isActive !== false &&
+          r.housekeepingStatus !== 'maintenance'
+      ).length;
+      const rtBooked = bookings.filter((b) => b.roomTypeId.toString() === rtId).length;
+      const occupancyPercent =
+        rtSellable > 0 ? Math.min(100, Math.round((rtBooked / rtSellable) * 1000) / 10) : 0;
+
+      let status: 'critical' | 'warning' | 'resolved' = 'resolved';
+      if (threshold.enabled && rtSellable > 0) {
+        if (occupancyPercent >= threshold.criticalThresholdPercent) status = 'critical';
+        else if (occupancyPercent >= threshold.warningThresholdPercent) status = 'warning';
+      }
+
+      return {
+        key: `${resortId}:${rtId}:${todayStr}`,
+        roomTypeId: rtId,
+        roomTypeName: rt.name,
+        date: todayStr,
+        sellableRooms: rtSellable,
+        bookedRooms: rtBooked,
+        occupancyPercent,
+        status,
+      };
+    });
+
+    res.json({
+      threshold,
+      currentOccupancyPercent,
+      alerts,
+    });
+  })
+);
+
+router.put(
+  '/occupancy-alerts/threshold',
+  validateBody(thresholdSchema),
+  asyncHandler(async (req, res) => {
+    const isAdmin = req.user?.role === 'admin';
+    const assignedResortId = req.user?.assignedResortId;
+    if (!isAdmin) {
+      if (!assignedResortId) throw new AppError(403, 'No resort assigned to this manager account');
+      if (req.body.resortId && req.body.resortId !== assignedResortId) {
+        throw new AppError(403, 'You can only update thresholds for your assigned resort');
+      }
+    }
+    const targetResortId = isAdmin ? req.body.resortId : assignedResortId;
+    if (!targetResortId) throw new AppError(400, 'resortId is required');
+
+    if (req.body.warningThresholdPercent > req.body.criticalThresholdPercent) {
+      throw new AppError(400, 'Warning threshold cannot exceed critical threshold.');
+    }
+
+    const threshold = await OccupancyThreshold.findOneAndUpdate(
+      { resortId: targetResortId },
+      {
+        resortId: targetResortId,
+        warningThresholdPercent: req.body.warningThresholdPercent,
+        criticalThresholdPercent: req.body.criticalThresholdPercent,
+        enabled: req.body.enabled,
+        updatedBy: req.user?.userId,
+      },
+      { upsert: true, new: true, runValidators: true }
+    );
+
+    await recordAudit({
+      req,
+      action: 'OCCUPANCY_THRESHOLD_UPDATED',
+      entityType: 'OccupancyThreshold',
+      entityId: threshold._id.toString(),
+      details: `Warning ${threshold.warningThresholdPercent}%, Critical ${threshold.criticalThresholdPercent}%`,
+    });
+
+    res.json({ threshold });
   })
 );
 
