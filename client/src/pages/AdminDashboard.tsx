@@ -20,6 +20,7 @@ import { KpiCard } from '../components/KpiCard';
 import { StatusBadge } from '../components/StatusBadge';
 import { apiRequest } from '../lib/api';
 import { filterResortsByName } from '../lib/resortSearch.js';
+import { filterResortsByStatus, type AdminResortStatusFilter } from '../lib/adminResortFilters.js';
 import { getResortProfileCompleteness } from '../lib/resortProfileCompleteness.js';
 import { copyTextToClipboard } from '../lib/clipboard.js';
 import { getAdminOverviewStats, getAdminSection } from '../lib/adminOverview.js';
@@ -80,6 +81,7 @@ export function AdminDashboard() {
   const [userIdCopyFeedback, setUserIdCopyFeedback] = useState<{ userId: string; message: string; error: boolean } | null>(null);
   const [overviewError, setOverviewError] = useState('');
   const [resortSearch, setResortSearch] = useState('');
+  const [resortStatusFilter, setResortStatusFilter] = useState<AdminResortStatusFilter>('all');
   const [userSearch, setUserSearch] = useState('');
   const [userRoleFilter, setUserRoleFilter] = useState<UserRole | 'all'>('all');
   const [userStatusFilter, setUserStatusFilter] = useState<'all' | 'active' | 'suspended'>('all');
@@ -276,7 +278,7 @@ export function AdminDashboard() {
   };
 
   const filteredResorts = data
-    ? filterResortsByName(data.resorts, resortSearch)
+    ? filterResortsByStatus(filterResortsByName(data.resorts, resortSearch), resortStatusFilter)
     : [];
 
   const overviewStats = data ? getAdminOverviewStats(data) : null;
@@ -402,18 +404,39 @@ export function AdminDashboard() {
             {tab === 'resorts' && (
               <div className="mt-6 grid gap-6 lg:grid-cols-12">
                 <div className="space-y-4 lg:col-span-7">
-                  <input
-                    type="search"
-                    value={resortSearch}
-                    onChange={(event) => setResortSearch(event.target.value)}
-                    placeholder="Search resorts by name"
-                    aria-label="Search resorts by name"
-                    className="w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2.5 text-sm"
-                  />
+                  <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_auto_auto]">
+                    <input
+                      type="search"
+                      value={resortSearch}
+                      onChange={(event) => setResortSearch(event.target.value)}
+                      placeholder="Search resorts by name"
+                      aria-label="Search resorts by name"
+                      className="w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2.5 text-sm"
+                    />
+                    <select
+                      value={resortStatusFilter}
+                      onChange={(event) => setResortStatusFilter(event.target.value as AdminResortStatusFilter)}
+                      aria-label="Filter resorts by status"
+                      className="rounded-xl border border-stone-300 bg-white px-3.5 py-2.5 text-sm"
+                    >
+                      <option value="all">All statuses</option>
+                      <option value="active">Active</option>
+                      <option value="inactive">Inactive</option>
+                      <option value="maintenance">Maintenance</option>
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => setResortStatusFilter('all')}
+                      disabled={resortStatusFilter === 'all'}
+                      className="rounded-xl border border-stone-300 px-3.5 py-2.5 text-sm font-medium text-stone-700 enabled:hover:bg-stone-50 disabled:cursor-default disabled:opacity-50"
+                    >
+                      Clear filter
+                    </button>
+                  </div>
 
                   {filteredResorts.length === 0 ? (
                     <p className="rounded-2xl border border-stone-200 bg-white px-5 py-8 text-center text-sm text-stone-500">
-                      No resorts match “{resortSearch}”.
+                      No resorts match the current search and status filters.
                     </p>
                   ) : (
                     filteredResorts.map((r) => {
