@@ -8,6 +8,7 @@ import { Resort } from '../models/Resort.js';
 import { RoomType } from '../models/RoomType.js';
 import { Room } from '../models/Room.js';
 import { Booking } from '../models/Booking.js';
+import { ResortEvent } from '../models/ResortEvent.js';
 import { PricingRule } from '../models/PricingRule.js';
 import { asyncHandler, AppError } from '../middleware/errorHandler.js';
 import { getScopedResortId, requireAuth, requireRole } from '../middleware/auth.js';
@@ -1010,6 +1011,181 @@ router.get(
       paceChangePercentage,
       daily,
     });
+  })
+);
+
+const eventSchema = z.object({
+  resortId: z.string().min(1).optional(),
+  title: z.string().trim().min(2).max(100),
+  description: z.string().trim().max(500).optional(),
+  startDate: z.string().min(1),
+  endDate: z.string().min(1),
+});
+
+const updateEventSchema = z.object({
+  title: z.string().trim().min(2).max(100).optional(),
+  description: z.string().trim().max(500).optional(),
+  startDate: z.string().min(1).optional(),
+  endDate: z.string().min(1).optional(),
+});
+
+router.get(
+  '/events',
+  asyncHandler(async (req, res) => {
+    const requestedResortId = req.query.resortId as string | undefined;
+    if (
+      req.user?.role !== 'admin' &&
+      requestedResortId &&
+      req.user?.assignedResortId &&
+      requestedResortId !== req.user.assignedResortId
+    ) {
+      throw new AppError(403, 'You can only view events for your assigned resort');
+    }
+    const resortId = getScopedResortId(req, requestedResortId);
+
+    const filter: Record<string, unknown> = {};
+    if (resortId) filter.resortId = resortId;
+
+    const startStr = req.query.startDate as string | undefined;
+    const endStr = req.query.endDate as string | undefined;
+    if (startStr && endStr) {
+      const windowStart = new Date(`${startStr}T00:00:00.000Z`);
+      const windowEndInclusive = new Date(`${endStr}T00:00:00.000Z`);
+      if (Number.isNaN(windowStart.getTime()) || Number.isNaN(windowEndInclusive.getTime())) {
+        throw new AppError(400, 'Invalid date format. Use YYYY-MM-DD.');
+      }
+      if (windowStart > windowEndInclusive) {
+        throw new AppError(400, 'startDate must be before or equal to endDate.');
+      }
+      const windowEndExclusive = new Date(windowEndInclusive);
+      windowEndExclusive.setUTCDate(windowEndExclusive.getUTCDate() + 1);
+      filter.startDate = { $lt: windowEndExclusive };
+      filter.endDate = { $gte: windowStart };
+    }
+
+    const events = await ResortEvent.find(filter).sort({ startDate: 1 }).lean();
+    res.json({ events });
+  })
+);
+
+router.post(
+  '/events',
+  validateBody(eventSchema),
+  asyncHandler(async (req, res) => {
+    const isAdmin = req.user?.role === 'admin';
+    const assignedResortId = req.user?.assignedResortId;
+    if (!isAdmin) {
+      if (!assignedResortId) {
+        throw new AppError(403, 'No resort assigned to this manager account');
+      }
+      if (req.body.resortId && req.body.resortId !== assignedResortId) {
+        throw new AppError(403, 'You can only create events for your assigned resort');
+      }
+    }
+    const targetResortId = isAdmin ? req.body.resortId : assignedResortId;
+    if (!targetResortId) {
+      throw new AppError(400, 'resortId is required');
+    }
+
+    const start = new Date(`${req.body.startDate}T00:00:00.000Z`);
+    const end = new Date(`${req.body.endDate}T00:00:00.000Z`);
+    if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) {
+      throw new AppError(400, 'Invalid date format. Use YYYY-MM-DD.');
+    }
+    if (start > end) {
+      throw new AppError(400, 'startDate must be before or equal to endDate.');
+    }
+
+    const event = await ResortEvent.create({
+      resortId: targetResortId,
+      title: req.body.title,
+      description: req.body.description ?? '',
+      startDate: start,
+      endDate: end,
+      createdBy: req.user?.userId,
+    });
+
+    await recordAudit({
+      req,
+      action: 'RESORT_EVENT_CREATED',
+      entityType: 'ResortEvent',
+      entityId: event._id.toString(),
+      details: `${event.title} (${req.body.startDate} to ${req.body.endDate})`,
+    });
+
+    res.status(201).json({ event });
+  })
+);
+
+router.patch(
+  '/events/:id',
+  validateBody(updateEventSchema),
+  asyncHandler(async (req, res) => {
+    const existing = await ResortEvent.findById(req.params.id);
+    if (!existing) throw new AppError(404, 'Resort event not found.');
+
+    if (
+      req.user?.role !== 'admin' &&
+      (!req.user?.assignedResortId || existing.resortId.toString() !== req.user.assignedResortId)
+    ) {
+      throw new AppError(403, 'You can only edit events for your assigned resort');
+    }
+
+    const nextStart = req.body.startDate
+      ? new Date(`${req.body.startDate}T00:00:00.000Z`)
+      : existing.startDate;
+    const nextEnd = req.body.endDate
+      ? new Date(`${req.body.endDate}T00:00:00.000Z`)
+      : existing.endDate;
+    if (Number.isNaN(nextStart.getTime()) || Number.isNaN(nextEnd.getTime())) {
+      throw new AppError(400, 'Invalid date format. Use YYYY-MM-DD.');
+    }
+    if (nextStart > nextEnd) {
+      throw new AppError(400, 'startDate must be before or equal to endDate.');
+    }
+
+    if (req.body.title !== undefined) existing.title = req.body.title;
+    if (req.body.description !== undefined) existing.description = req.body.description;
+    existing.startDate = nextStart;
+    existing.endDate = nextEnd;
+    await existing.save();
+
+    await recordAudit({
+      req,
+      action: 'RESORT_EVENT_UPDATED',
+      entityType: 'ResortEvent',
+      entityId: existing._id.toString(),
+      details: `Updated ${existing.title}`,
+    });
+
+    res.json({ event: existing });
+  })
+);
+
+router.delete(
+  '/events/:id',
+  asyncHandler(async (req, res) => {
+    const existing = await ResortEvent.findById(req.params.id);
+    if (!existing) throw new AppError(404, 'Resort event not found.');
+
+    if (
+      req.user?.role !== 'admin' &&
+      (!req.user?.assignedResortId || existing.resortId.toString() !== req.user.assignedResortId)
+    ) {
+      throw new AppError(403, 'You can only delete events for your assigned resort');
+    }
+
+    await existing.deleteOne();
+
+    await recordAudit({
+      req,
+      action: 'RESORT_EVENT_DELETED',
+      entityType: 'ResortEvent',
+      entityId: req.params.id,
+      details: `Deleted ${existing.title}`,
+    });
+
+    res.json({ success: true });
   })
 );
 
