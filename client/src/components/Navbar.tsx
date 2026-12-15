@@ -1,4 +1,4 @@
-import { Link, NavLink, useNavigate } from 'react-router-dom';
+import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import {
   Building2,
   Compass,
@@ -14,6 +14,9 @@ import { useAuth } from '../context/AuthContext';
 export function Navbar() {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
+
+  if (location.pathname.startsWith('/admin')) return null;
 
   const handleLogout = () => {
     logout();
