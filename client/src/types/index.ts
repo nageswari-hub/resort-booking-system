@@ -125,6 +125,7 @@ export interface RoomUnit {
 }
 
 export interface ServiceRequestItem {
+  activity?: Array<{ createdAt: string; actor: string | null; description: string }>;
   _id: string;
   resortId?: { _id: string; name: string };
   bookingId?: { _id: string; bookingCode: string };
