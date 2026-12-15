@@ -22,6 +22,11 @@ export function GuestDashboard() {
   const [requests, setRequests] = useState<ServiceRequestItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [specialRequestDrafts, setSpecialRequestDrafts] = useState<Record<string, string>>({});
+  const [savingRequestId, setSavingRequestId] = useState<string | null>(null);
+  const [reservationFeedback, setReservationFeedback] = useState<
+    Record<string, { type: 'success' | 'error'; message: string } | null>
+  >({});
   const [profileFullName, setProfileFullName] = useState(user?.fullName || '');
   const [profilePhone, setProfilePhone] = useState(user?.phone || '');
   const [savingProfile, setSavingProfile] = useState(false);
@@ -47,6 +52,11 @@ export function GuestDashboard() {
       ]);
       setBookings(bRes.bookings);
       setRequests(rRes.requests);
+      setSpecialRequestDrafts(
+        Object.fromEntries(
+          bRes.bookings.map((booking) => [booking._id, booking.specialRequests || ''])
+        )
+      );
       const firstActive = bRes.bookings.find((b) => b.status !== 'cancelled');
       if (firstActive && !activeBookingId) {
         setActiveBookingId(firstActive._id);
@@ -83,6 +93,44 @@ export function GuestDashboard() {
       });
     } finally {
       setSavingProfile(false);
+    }
+  };
+
+  const handleSaveSpecialRequests = async (
+    e: React.FormEvent<HTMLFormElement>,
+    bookingId: string
+  ) => {
+    e.preventDefault();
+    setSavingRequestId(bookingId);
+    setReservationFeedback((current) => ({ ...current, [bookingId]: null }));
+    try {
+      const { booking } = await apiRequest<{
+        booking: { _id: string; specialRequests?: string };
+      }>(`/bookings/${bookingId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ specialRequests: specialRequestDrafts[bookingId] ?? '' }),
+      });
+      const savedRequests = booking.specialRequests || '';
+      setBookings((current) =>
+        current.map((item) =>
+          item._id === bookingId ? { ...item, specialRequests: savedRequests } : item
+        )
+      );
+      setSpecialRequestDrafts((current) => ({ ...current, [bookingId]: savedRequests }));
+      setReservationFeedback((current) => ({
+        ...current,
+        [bookingId]: { type: 'success', message: 'Reservation notes saved.' },
+      }));
+    } catch (err) {
+      setReservationFeedback((current) => ({
+        ...current,
+        [bookingId]: {
+          type: 'error',
+          message: err instanceof Error ? err.message : 'Could not save reservation notes.',
+        },
+      }));
+    } finally {
+      setSavingRequestId(null);
     }
   };
 
@@ -327,10 +375,64 @@ export function GuestDashboard() {
                   </div>
                 )}
 
-                {b.specialRequests && (
-                  <p className="mt-2.5 text-xs italic text-stone-500">
-                    Note: &ldquo;{b.specialRequests}&rdquo;
-                  </p>
+                {['confirmed', 'checked_in'].includes(b.status) ? (
+                  <form
+                    onSubmit={(e) => handleSaveSpecialRequests(e, b._id)}
+                    className="mt-4 border-t border-stone-100 pt-3"
+                  >
+                    <label
+                      htmlFor={`special-requests-${b._id}`}
+                      className="block text-xs font-semibold uppercase tracking-wider text-stone-500"
+                    >
+                      Special requests / arrival notes
+                    </label>
+                    <textarea
+                      id={`special-requests-${b._id}`}
+                      rows={2}
+                      maxLength={500}
+                      disabled={savingRequestId !== null}
+                      value={specialRequestDrafts[b._id] ?? ''}
+                      onChange={(e) => {
+                        setSpecialRequestDrafts((current) => ({
+                          ...current,
+                          [b._id]: e.target.value,
+                        }));
+                        setReservationFeedback((current) => ({ ...current, [b._id]: null }));
+                      }}
+                      className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2 text-sm focus:border-[#0F2926] focus:outline-none disabled:bg-stone-100"
+                    />
+                    <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-xs text-stone-500">
+                        {specialRequestDrafts[b._id]?.length ?? 0}/500 characters
+                      </p>
+                      <button
+                        type="submit"
+                        disabled={savingRequestId !== null}
+                        className="rounded-full bg-[#0F2926] px-4 py-2 text-xs font-semibold text-white hover:bg-[#173D38] disabled:opacity-50"
+                      >
+                        {savingRequestId === b._id ? 'Saving...' : 'Save notes'}
+                      </button>
+                    </div>
+                    {reservationFeedback[b._id] && (
+                      <p
+                        role={reservationFeedback[b._id]?.type === 'error' ? 'alert' : 'status'}
+                        aria-live="polite"
+                        className={`mt-2 text-xs ${
+                          reservationFeedback[b._id]?.type === 'error'
+                            ? 'text-rose-700'
+                            : 'text-emerald-700'
+                        }`}
+                      >
+                        {reservationFeedback[b._id]?.message}
+                      </p>
+                    )}
+                  </form>
+                ) : (
+                  b.specialRequests && (
+                    <p className="mt-2.5 text-xs italic text-stone-500">
+                      Note: &ldquo;{b.specialRequests}&rdquo;
+                    </p>
+                  )
                 )}
 
                 {b.status === 'confirmed' && (
