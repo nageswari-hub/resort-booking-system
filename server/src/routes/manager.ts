@@ -936,4 +936,138 @@ router.get(
   })
 );
 
+router.get(
+  '/cancellation-analytics',
+  asyncHandler(async (req, res) => {
+    const requestedResortId = req.query.resortId as string | undefined;
+    if (
+      req.user?.role !== 'admin' &&
+      requestedResortId &&
+      req.user?.assignedResortId &&
+      requestedResortId !== req.user.assignedResortId
+    ) {
+      throw new AppError(403, 'You can only view cancellation analytics for your assigned resort');
+    }
+    const resortId = getScopedResortId(req, requestedResortId);
+
+    const todayStr = new Date().toISOString().slice(0, 10);
+    const defaultStart = new Date();
+    defaultStart.setUTCDate(defaultStart.getUTCDate() - 29);
+    const startStr = (req.query.startDate as string | undefined) || defaultStart.toISOString().slice(0, 10);
+    const endStr = (req.query.endDate as string | undefined) || todayStr;
+
+    const windowStart = new Date(`${startStr}T00:00:00.000Z`);
+    const windowEndInclusive = new Date(`${endStr}T00:00:00.000Z`);
+    if (Number.isNaN(windowStart.getTime()) || Number.isNaN(windowEndInclusive.getTime())) {
+      throw new AppError(400, 'Invalid date format. Use YYYY-MM-DD.');
+    }
+    if (windowStart > windowEndInclusive) {
+      throw new AppError(400, 'startDate must be before or equal to endDate.');
+    }
+
+    const diffDays = Math.round((windowEndInclusive.getTime() - windowStart.getTime()) / 86400000) + 1;
+    if (diffDays > 366) {
+      throw new AppError(400, 'Date range cannot exceed 366 days.');
+    }
+
+    const windowEndExclusive = new Date(windowEndInclusive);
+    windowEndExclusive.setUTCDate(windowEndExclusive.getUTCDate() + 1);
+
+    const matchBase: Record<string, unknown> = {
+      checkIn: { $gte: windowStart, $lt: windowEndExclusive },
+    };
+    if (resortId && mongoose.Types.ObjectId.isValid(resortId)) {
+      matchBase.resortId = new mongoose.Types.ObjectId(resortId);
+    }
+
+    const [roomTypes, byTypeAgg, dailyAgg] = await Promise.all([
+      RoomType.find(resortId ? { resortId } : {}).select('name category').lean(),
+      Booking.aggregate([
+        { $match: matchBase },
+        {
+          $group: {
+            _id: '$roomTypeId',
+            totalBookings: { $sum: 1 },
+            cancelledCount: {
+              $sum: { $cond: [{ $eq: ['$status', 'cancelled'] }, 1, 0] },
+            },
+            noShowCount: {
+              $sum: { $cond: [{ $eq: ['$status', 'no_show'] }, 1, 0] },
+            },
+          },
+        },
+      ]),
+      Booking.aggregate([
+        { $match: matchBase },
+        {
+          $group: {
+            _id: { $dateToString: { format: '%Y-%m-%d', date: '$checkIn', timezone: 'UTC' } },
+            totalBookings: { $sum: 1 },
+            cancelledCount: {
+              $sum: { $cond: [{ $eq: ['$status', 'cancelled'] }, 1, 0] },
+            },
+            noShowCount: {
+              $sum: { $cond: [{ $eq: ['$status', 'no_show'] }, 1, 0] },
+            },
+          },
+        },
+        { $sort: { _id: 1 } },
+      ]),
+    ]);
+
+    const rtMap = new Map(roomTypes.map((rt) => [rt._id.toString(), rt]));
+
+    let totalBookings = 0;
+    let cancelledCount = 0;
+    let noShowCount = 0;
+
+    const byRoomType = byTypeAgg.map((row) => {
+      const total = (row.totalBookings as number) || 0;
+      const cancelled = (row.cancelledCount as number) || 0;
+      const noShow = (row.noShowCount as number) || 0;
+      totalBookings += total;
+      cancelledCount += cancelled;
+      noShowCount += noShow;
+
+      const rt = rtMap.get(String(row._id));
+      return {
+        roomTypeId: String(row._id),
+        name: rt?.name || 'Unknown Category',
+        category: rt?.category || 'suite',
+        totalBookings: total,
+        cancelledCount: cancelled,
+        noShowCount: noShow,
+        cancellationRate: total > 0 ? Math.round((cancelled / total) * 1000) / 10 : 0,
+        noShowRate: total > 0 ? Math.round((noShow / total) * 1000) / 10 : 0,
+      };
+    });
+
+    const cancellationRate =
+      totalBookings > 0 ? Math.round((cancelledCount / totalBookings) * 1000) / 10 : 0;
+    const noShowRate =
+      totalBookings > 0 ? Math.round((noShowCount / totalBookings) * 1000) / 10 : 0;
+
+    const daily = dailyAgg.map((d) => ({
+      date: d._id as string,
+      totalBookings: (d.totalBookings as number) || 0,
+      cancelledCount: (d.cancelledCount as number) || 0,
+      noShowCount: (d.noShowCount as number) || 0,
+    }));
+
+    res.json({
+      startDate: startStr,
+      endDate: endStr,
+      dateBasis: 'Scheduled stay checkIn date (UTC)',
+      denominatorRule: 'All unique bookings with checkIn in the selected date range.',
+      totalBookings,
+      cancelledCount,
+      noShowCount,
+      cancellationRate,
+      noShowRate,
+      byRoomType,
+      daily,
+    });
+  })
+);
+
 export default router;
