@@ -1,6 +1,7 @@
 import { useEffect, useState, useMemo, useRef } from 'react';
 import {
   BedDouble,
+  Bell,
   CheckCircle2,
   ClipboardList,
   DoorOpen,
@@ -26,6 +27,8 @@ import {
   Loader2,
 } from 'lucide-react';
 import { DashboardShell } from '../components/DashboardShell';
+import { ShiftHandover } from '../components/ShiftHandover';
+import { StaffActivityLog } from '../components/StaffActivityLog';
 import { useAuth } from '../context/AuthContext';
 import { staffGreeting } from '../lib/staffGreeting';
 import { overdueCheckouts, overdueItems, type CheckoutDeadline } from '../lib/overdueCheckouts';
@@ -82,6 +85,7 @@ interface StaffOverview {
     pendingTickets: number;
   };
   activeResortId: string | null;
+  notifications: { key: string; message: string; read: boolean; due?: string }[];
   resorts: Array<{ _id: string; name: string; location: string }>;
   bookings: Booking[];
   rooms: RoomUnit[];
@@ -301,7 +305,7 @@ export function StaffDashboard() {
   }, []);
   const greeting = staffGreeting(user, data?.resorts, now);
   const [selectedResortId, setSelectedResortId] = useState<string>('');
-  const [tab, setTab] = useState<'desk' | 'rooms' | 'tickets' | 'requests' | 'early' | 'late'>('desk');
+  const [tab, setTab] = useState<'desk' | 'rooms' | 'tickets' | 'requests' | 'early' | 'late' | 'handover' | 'activity'>('desk');
   const [requestError, setRequestError] = useState('');
   const reportDialog = useRef<HTMLDialogElement>(null);
   const [reportRoom, setReportRoom] = useState<RoomUnit | null>(null);
@@ -370,6 +374,27 @@ export function StaffDashboard() {
   const hasActiveRoomFilters = filters.roomStatus || filters.roomFloor || filters.roomType || filters.roomGuests;
 
   const operationsDay = now.toISOString().slice(0, 10);
+  const [exportDate, setExportDate] = useState<string>();
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState('');
+  async function downloadOperations() {
+    const date = exportDate ?? operationsDay;
+    setExporting(true);
+    setExportError('');
+    try {
+      const params = new URLSearchParams({ date, resortId: selectedResortId });
+      const csv = await apiRequest<Blob>(`/staff/daily-operations.csv?${params}`);
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(csv);
+      link.download = `daily-operations-${date}.csv`;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    } catch {
+      setExportError('Could not download the report. Please try again.');
+    } finally {
+      setExporting(false);
+    }
+  }
   const ticketFilters = useRef<HTMLDivElement>(null);
   const overdueTickets = overdueItems(data?.ticketDeadlines ?? [], now);
   const ticketDelays = new Map(overdueTickets.map(ticket => [ticket._id, ticket.duration]));
@@ -505,6 +530,28 @@ export function StaffDashboard() {
 
   const bookings = data?.bookings || [];
   const overdue = overdueCheckouts(data?.checkoutDeadlines ?? [], now);
+  const [showNotifications, setShowNotifications] = useState(false);
+  const [reading, setReading] = useState('');
+  const [readError, setReadError] = useState(false);
+  const notices = data?.activeResortId === selectedResortId
+    ? data.notifications.filter(n => !n.due || Date.parse(n.due) < now.getTime()) : [];
+  const unread = notices.filter(n => !n.read).length;
+  async function markRead(key: string) {
+    setReading(key);
+    setReadError(false);
+    try {
+      await apiRequest(`/staff/notifications/read?resortId=${selectedResortId}`, {
+        method: 'PATCH', body: JSON.stringify({ key }),
+      });
+      setData(current => current?.activeResortId === selectedResortId ? {
+        ...current, notifications: current.notifications.map(n => n.key === key ? { ...n, read: true } : n),
+      } : current);
+    } catch {
+      setReadError(true);
+    } finally {
+      setReading('');
+    }
+  }
   const timeRequests = tab === 'late' ? data?.lateCheckouts : data?.earlyCheckIns;
   const detailGuest = typeof details?.guestId === 'object' ? details.guestId : null;
   const canViewContact = user?.role === 'admin' ||
@@ -526,9 +573,20 @@ export function StaffDashboard() {
       subtitle={greeting.subtitle}
       actions={
         data?.resorts && (
+          <>
+          <button className="flex items-center gap-2 rounded-full border bg-white px-3 py-2 text-sm text-[#0F2926]"
+            aria-label={`Notifications, ${unread} unread`} aria-expanded={showNotifications}
+            onClick={() => {
+              if (!showNotifications) void loadOverview();
+              setShowNotifications(!showNotifications);
+            }}>
+            <Bell size={18} />
+            <span className="rounded-full bg-[#0F2926] px-2 text-xs text-white">{unread}</span>
+          </button>
           <select
             value={selectedResortId}
             onChange={(e) => {
+              setReadError(false);
               setSelectedResortId(e.target.value);
               updateFilters(emptyRoomFilters, e.target.value);
             }}
@@ -541,9 +599,30 @@ export function StaffDashboard() {
               </option>
             ))}
           </select>
+          </>
         )
       }
     >
+      {showNotifications && (
+        <section className="rounded-2xl border border-stone-200 bg-white p-5 text-[#0F2926]">
+          <h2 className="mb-2 text-lg font-semibold">Notifications · {unread} unread</h2>
+          {readError && <p role="alert">Unable to mark as read. Refresh and try again.</p>}
+          {!notices.length && <p className="text-sm">{!selectedResortId ? 'Select a resort to view notifications.'
+            : loading ? 'Loading notifications…' : 'No current notifications.'}</p>}
+          <ul className="max-h-72 divide-y overflow-y-auto">
+            {notices.map(n => (
+              <li key={n.key} className="flex items-center justify-between gap-3 py-3 text-sm">
+                <span className={n.read ? 'text-stone-500' : 'font-semibold'}>{n.message}</span>
+                {n.read ? <span className="text-xs text-stone-500">Read</span> :
+                  <button disabled={!!reading} onClick={() => markRead(n.key)}
+                    className="shrink-0 rounded-full border px-3 py-1 text-xs font-semibold hover:bg-stone-100">
+                    Mark as read
+                  </button>}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
       {overdue.length > 0 && (
         <section aria-label="Overdue checkouts" className="mb-5 rounded-2xl border border-rose-200 bg-rose-50 px-5 py-4 text-rose-900">
           <h2 className="flex items-center gap-2 font-semibold">
@@ -585,7 +664,21 @@ export function StaffDashboard() {
           </ul>
         </section>
       )}
-      <h2 className="text-lg font-semibold text-[#0F2926]">Today’s operations (UTC)</h2>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h2 className="text-lg font-semibold text-[#0F2926]">Today’s operations (UTC)</h2>
+        <form className="flex flex-wrap items-center gap-2 text-sm" onSubmit={event => {
+          event.preventDefault();
+          void downloadOperations();
+        }}>
+          <label>Export date (UTC)
+            <input className="ml-2 rounded-lg border p-2" type="date" required max={operationsDay}
+              value={exportDate ?? operationsDay} onChange={event => setExportDate(event.target.value)} />
+          </label>
+          <button className="rounded-lg bg-[#0F2926] px-4 py-2 font-semibold text-white disabled:opacity-50"
+            disabled={exporting || !selectedResortId}>{exporting ? 'Downloading…' : 'Download CSV'}</button>
+          {exportError && <span role="alert" className="text-red-700">{exportError}</span>}
+        </form>
+      </div>
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <KpiCard
           label="Expected Arrivals"
@@ -691,6 +784,8 @@ export function StaffDashboard() {
           { id: 'requests', label: `Guest Special Requests (${data?.specialRequests.length ?? 0})` },
           { id: 'early', label: `Early Check-in (${data?.earlyCheckIns.length ?? 0})` },
           { id: 'late', label: `Late Checkout (${data?.lateCheckouts.length ?? 0})` },
+          { id: 'handover', label: 'Shift Handover' },
+          { id: 'activity', label: 'Activity Log' },
         ].map((item) => (
           <button
             key={item.id}
@@ -1024,6 +1119,12 @@ export function StaffDashboard() {
             </table>
           )}
         </div>
+      ) : tab === 'activity' ? (
+        selectedResortId ? <StaffActivityLog key={selectedResortId} resortId={selectedResortId} />
+          : <p className="mt-6 text-sm text-stone-600">Select a resort to view activity.</p>
+      ) : tab === 'handover' ? (
+        selectedResortId ? <ShiftHandover key={selectedResortId} resortId={selectedResortId} />
+          : <p className="mt-6 text-sm text-stone-600">Select a resort to view and add handover notes.</p>
       ) : tab === 'early' || tab === 'late' ? (
         <section aria-label={tab === 'late' ? 'Late checkout requests' : 'Early check-in requests'} className="mt-6 space-y-3">
           {requestError && <p role="alert" className="text-sm text-rose-700">{requestError}</p>}

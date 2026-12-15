@@ -13,6 +13,7 @@ import { validateBody } from '../middleware/validate.js';
 import { getResortAnalytics } from '../services/analytics.js';
 import { recordAudit } from '../services/audit.js';
 import { getConnectionMode } from '../config/db.js';
+import resortOnboardingRoutes from './adminResortOnboarding.js';
 
 const router = Router();
 router.use(requireAuth, requireRole('admin'));
@@ -281,5 +282,7 @@ router.patch(
     res.json({ user });
   })
 );
+
+router.use('/resort-onboarding', resortOnboardingRoutes);
 
 export default router;

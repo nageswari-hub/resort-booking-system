@@ -1,6 +1,13 @@
+Resolved `client/src/lib/resortSearch.test.js` (all tests preserved):
+
+```js
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { filterResortsByName, getResortSearchResultLabel } from './resortSearch.js';
+import {
+  filterResortsByName,
+  getResortSearchResultLabel,
+  shouldClearResortSearchOnEscape,
+} from './resortSearch.js';
 
 const resorts = [
   { name: 'Aurelia Coral Cove' },
@@ -32,3 +39,18 @@ describe('getResortSearchResultLabel', () => {
     assert.equal(getResortSearchResultLabel(0), 'No resorts found');
   });
 });
+
+describe('shouldClearResortSearchOnEscape', () => {
+  it('clears a populated resort search on Escape', () => {
+    assert.equal(shouldClearResortSearchOnEscape('Escape', 'Aurelia'), true);
+  });
+
+  it('leaves an empty search unchanged', () => {
+    assert.equal(shouldClearResortSearchOnEscape('Escape', ''), false);
+  });
+
+  it('does not clear the search for other keys', () => {
+    assert.equal(shouldClearResortSearchOnEscape('/', 'Aurelia'), false);
+  });
+});
+```
