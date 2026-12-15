@@ -64,6 +64,7 @@ export function AdminDashboard() {
   const [data, setData] = useState<AdminOverviewResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [copyFeedback, setCopyFeedback] = useState<{ bookingId: string; message: string; error: boolean } | null>(null);
+  const [userEmailCopyFeedback, setUserEmailCopyFeedback] = useState<{ userId: string; message: string; error: boolean } | null>(null);
   const [overviewError, setOverviewError] = useState('');
   const [resortSearch, setResortSearch] = useState('');
 
@@ -179,6 +180,21 @@ export function AdminDashboard() {
       setCopyFeedback({ bookingId, message: 'Could not copy booking reference', error: true });
     }
     window.setTimeout(() => setCopyFeedback(null), 2500);
+  };
+
+  const handleCopyUserEmail = async (
+    event: React.MouseEvent<HTMLButtonElement>,
+    userId: string,
+    email: string
+  ) => {
+    event.stopPropagation();
+    try {
+      await copyTextToClipboard(email);
+      setUserEmailCopyFeedback({ userId, message: 'Copied!', error: false });
+    } catch {
+      setUserEmailCopyFeedback({ userId, message: 'Could not copy email', error: true });
+    }
+    window.setTimeout(() => setUserEmailCopyFeedback(null), 2500);
   };
 
   const filteredResorts = data
@@ -442,7 +458,32 @@ export function AdminDashboard() {
                     {data.users.map((u) => (
                       <tr key={u._id}>
                         <td className="px-5 py-3.5 font-semibold text-[#0F2926]">{u.fullName}</td>
-                        <td className="px-5 py-3.5 text-xs text-stone-600">{u.email}</td>
+                        <td className="px-5 py-3.5 text-xs text-stone-600">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span>{u.email}</span>
+                            <button
+                              type="button"
+                              aria-label={`Copy email ${u.email}`}
+                              title="Copy email"
+                              onClick={(event) => handleCopyUserEmail(event, u._id, u.email)}
+                              className="rounded p-1 text-stone-500 transition-colors hover:bg-stone-200 hover:text-[#0F2926]"
+                            >
+                              {userEmailCopyFeedback?.userId === u._id && !userEmailCopyFeedback.error ? (
+                                <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                              ) : (
+                                <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                              )}
+                            </button>
+                            {userEmailCopyFeedback?.userId === u._id && (
+                              <span
+                                role={userEmailCopyFeedback.error ? 'alert' : 'status'}
+                                className={userEmailCopyFeedback.error ? 'text-red-700' : 'text-emerald-700'}
+                              >
+                                {userEmailCopyFeedback.message}
+                              </span>
+                            )}
+                          </div>
+                        </td>
                         <td className="px-5 py-3.5">
                           <select
                             value={u.role}
