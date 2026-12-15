@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { DashboardShell } from '../components/DashboardShell';
 import { AdminLayout } from '../components/AdminLayout';
+import { AdminAnalytics } from '../components/AdminAnalytics';
 import { KpiCard } from '../components/KpiCard';
 import { StatusBadge } from '../components/StatusBadge';
 import { apiRequest } from '../lib/api';
@@ -172,6 +173,7 @@ export function AdminDashboard() {
   const overviewStats = data ? getAdminOverviewStats(data) : null;
   const sectionDetails: Record<string, { title: string; subtitle: string }> = {
     overview: { title: 'Platform overview', subtitle: 'A live snapshot of users, resort approvals, bookings, and platform activity.' },
+    analytics: { title: 'Analytics & trends', subtitle: 'Daily booking, registration, and resort creation trends from platform records.' },
     users: { title: 'User management', subtitle: 'Manage platform access, roles, and resort assignments.' },
     resorts: { title: 'Resort management', subtitle: 'Review resort profiles and manage property status.' },
     bookings: { title: 'Booking management', subtitle: 'Inspect recent bookings across the portfolio.' },
@@ -219,7 +221,9 @@ export function AdminDashboard() {
         )
       }
     >
-      {loading && !data ? (
+      {section === 'analytics' ? (
+        <AdminAnalytics />
+      ) : loading && !data ? (
         <div className="h-64 animate-pulse rounded-3xl bg-stone-200/70" />
       ) : overviewError && !data ? (
         <div role="alert" className="rounded-2xl border border-red-200 bg-white p-8 text-center">

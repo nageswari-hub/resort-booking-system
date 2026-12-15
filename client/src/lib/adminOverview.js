@@ -1,5 +1,6 @@
 export const adminNavigation = [
   { id: 'overview', label: 'Overview', href: '/admin' },
+  { id: 'analytics', label: 'Analytics & Trends', href: '/admin/analytics' },
   { id: 'users', label: 'User Management', href: '/admin/users' },
   { id: 'resorts', label: 'Resort Management', href: '/admin/resorts' },
   { id: 'bookings', label: 'Booking Management', href: '/admin/bookings' },

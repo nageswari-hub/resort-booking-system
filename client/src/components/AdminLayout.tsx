@@ -22,6 +22,7 @@ const icons = {
   bookings: CalendarDays,
   audit: ShieldCheck,
   monitoring: Activity,
+  analytics: Activity,
 };
 
 export function AdminLayout({ children }: { children: ReactNode }) {

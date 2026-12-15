@@ -82,6 +82,61 @@ describe('Resort Booking Platform API', () => {
     expect(response.body.auditLogs[0]).toHaveProperty('createdAt');
   });
 
+  describe('Admin dashboard analytics', () => {
+    it('returns daily booking, registration, and resort creation counts for each supported range', async () => {
+      const { Booking } = await import('../models/Booking.js');
+      const { User } = await import('../models/User.js');
+      const { Resort } = await import('../models/Resort.js');
+
+      for (const days of [7, 30, 90]) {
+        const response = await request(app)
+          .get(`/api/admin/analytics?days=${days}`)
+          .set('Authorization', `Bearer ${adminToken}`);
+        expect(response.status).toBe(200);
+        expect(response.body.days).toBe(days);
+        expect(response.body.trends).toHaveLength(days);
+        expect(response.body.trends[0].date).toBe(response.body.startDate);
+        expect(response.body.trends.at(-1).date).toBe(response.body.endDate);
+        response.body.trends.forEach((point: { date: string; bookings: number; userRegistrations: number; resortCreations: number }, index: number) => {
+          expect(point.date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+          expect(point.bookings).toBeGreaterThanOrEqual(0);
+          expect(point.userRegistrations).toBeGreaterThanOrEqual(0);
+          expect(point.resortCreations).toBeGreaterThanOrEqual(0);
+          if (index > 0) expect(point.date > response.body.trends[index - 1].date).toBe(true);
+        });
+
+        if (days === 7) {
+          const endExclusive = new Date();
+          endExclusive.setUTCHours(0, 0, 0, 0);
+          endExclusive.setUTCDate(endExclusive.getUTCDate() + 1);
+          const startInclusive = new Date(endExclusive);
+          startInclusive.setUTCDate(startInclusive.getUTCDate() - days);
+          const query = { createdAt: { $gte: startInclusive, $lt: endExclusive } };
+          const [bookingCount, userCount, resortCount] = await Promise.all([
+            Booking.countDocuments(query),
+            User.countDocuments(query),
+            Resort.countDocuments(query),
+          ]);
+          expect(response.body.trends.reduce((sum: number, point: { bookings: number }) => sum + point.bookings, 0)).toBe(bookingCount);
+          expect(response.body.trends.reduce((sum: number, point: { userRegistrations: number }) => sum + point.userRegistrations, 0)).toBe(userCount);
+          expect(response.body.trends.reduce((sum: number, point: { resortCreations: number }) => sum + point.resortCreations, 0)).toBe(resortCount);
+        }
+      }
+    });
+
+    it('rejects unsupported ranges and non-admin access', async () => {
+      const invalidRange = await request(app)
+        .get('/api/admin/analytics?days=14')
+        .set('Authorization', `Bearer ${adminToken}`);
+      expect(invalidRange.status).toBe(400);
+
+      const unauthorized = await request(app)
+        .get('/api/admin/analytics?days=7')
+        .set('Authorization', `Bearer ${managerToken}`);
+      expect(unauthorized.status).toBe(403);
+    });
+  });
+
   it('prevents double-booking when room inventory for date window is exhausted', async () => {
     const resortsRes = await request(app).get('/api/resorts');
     const maldives = resortsRes.body.resorts.find((r: { slug: string }) => r.slug === 'aurelia-coral-cove');
@@ -304,6 +359,8 @@ describe('Resort Booking Platform API', () => {
         maxGuests: 4,
       });
     expect(dupRes.status).toBe(409);
+  });
+
   describe('Staff Dashboard Booking Filters', () => {
     it('filters bookings by search query (booking code)', async () => {
       const res = await request(app)
@@ -410,7 +467,6 @@ describe('Resort Booking Platform API', () => {
       expect(res.status).toBe(200);
       expect(res.body.activeResortId).toBe(zermatt._id);
     });
->>>>>9d4ced305d9ffac6f73193ffdf4fd0e7bffde93c
   });
 
   describe('Staff Dashboard Ticket Assignment & Priority', () => {
