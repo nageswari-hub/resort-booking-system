@@ -155,9 +155,19 @@ router.get(
         .lean(),
     ]);
 
-    // Apply room filters in memory (since we need to filter after populate)
+    // Housekeeping filters narrow the room list, not the resort's occupancy.
+    const counts: Record<HousekeepingStatus, number> = {
+      occupied: 0, available: 0, dirty: 0, cleaning: 0, maintenance: 0,
+    };
+    for (const room of rooms) counts[room.housekeepingStatus]++;
+    const occupancy = {
+      total: rooms.length,
+      ...counts,
+      percentage: rooms.length ? Math.round(100 * counts.occupied / rooms.length) : 0,
+    };
+
     let filteredRooms = rooms;
-    if (roomStatusFilter && ['available', 'occupied', 'dirty', 'cleaning', 'maintenance'].includes(roomStatusFilter)) {
+    if (Object.keys(counts).includes(roomStatusFilter)) {
       filteredRooms = rooms.filter((r: Record<string, unknown>) => r.housekeepingStatus === roomStatusFilter);
     }
     if (roomFloorFilter) {
@@ -193,6 +203,7 @@ router.get(
       resorts,
       bookings: filteredBookings,
       rooms: filteredRooms,
+      occupancy,
       tickets,
       staffUsers,
       appliedFilters: {

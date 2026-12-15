@@ -58,6 +58,7 @@ interface StaffOverview {
   resorts: Array<{ _id: string; name: string; location: string }>;
   bookings: Booking[];
   rooms: RoomUnit[];
+  occupancy: Record<RoomUnit['housekeepingStatus'] | 'total' | 'percentage', number>;
   tickets: ServiceRequestItem[];
   staffUsers: StaffUser[];
   appliedFilters?: {
@@ -410,7 +411,7 @@ export function StaffDashboard() {
 
   const operations = data?.operations;
   const inHouseCount = bookings.filter((b) => b.status === 'checked_in').length;
-  const readyRoomsCount = rooms.filter((r) => r.housekeepingStatus === 'available').length;
+  const occupancy = data?.occupancy;
 
   return (
     <DashboardShell
@@ -477,13 +478,22 @@ export function StaffDashboard() {
           icon={<Sparkles className="h-5 w-5" />}
           accent="gold"
         />
-        <KpiCard
-          label="Rooms Ready"
-          value={`${readyRoomsCount} / ${rooms.length}`}
-          subtitle="Clean & inspected"
-          icon={<BedDouble className="h-5 w-5" />}
-          accent="slate"
-        />
+        <section className="rounded-2xl border border-stone-200/80 bg-white p-5 shadow-xs sm:col-span-2">
+          <div className="flex items-center justify-between gap-3">
+            <h3 className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-stone-500">
+              <BedDouble className="h-5 w-5" /> Room occupancy
+            </h3>
+            <span className="text-2xl font-bold text-[#0F2926]">{occupancy ? `${occupancy.percentage}%` : '—'}</span>
+          </div>
+          <dl className="mt-3 grid grid-cols-3 gap-y-3 text-center sm:grid-cols-6">
+            {(['total', 'occupied', 'available', 'dirty', 'cleaning', 'maintenance'] as const).map(status => (
+              <div key={status}>
+                <dt className="text-xs capitalize text-stone-500">{status}</dt>
+                <dd className="font-bold text-[#0F2926]">{occupancy?.[status] ?? '—'}</dd>
+              </div>
+            ))}
+          </dl>
+        </section>
       </div>
 
       {data && ([
