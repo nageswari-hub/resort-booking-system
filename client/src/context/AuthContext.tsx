@@ -7,6 +7,7 @@ interface AuthContextValue {
   loading: boolean;
   login: (email: string, password: string) => Promise<User>;
   register: (fullName: string, email: string, password: string, phone?: string) => Promise<User>;
+  updateProfile: (fullName: string, phone: string) => Promise<User>;
   logout: () => void;
   roleHomePath: (role: UserRole) => string;
 }
@@ -62,13 +63,24 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return res.user;
   }
 
+  async function updateProfile(fullName: string, phone: string) {
+    const res = await apiRequest<{ user: User }>('/auth/me', {
+      method: 'PATCH',
+      body: JSON.stringify({ fullName, phone }),
+    });
+    setUser(res.user);
+    return res.user;
+  }
+
   function logout() {
     setStoredToken(null);
     setUser(null);
   }
 
   return (
-    <AuthContext.Provider value={{ user, loading, login, register, logout, roleHomePath }}>
+    <AuthContext.Provider
+      value={{ user, loading, login, register, updateProfile, logout, roleHomePath }}
+    >
       {children}
     </AuthContext.Provider>
   );
