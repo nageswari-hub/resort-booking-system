@@ -7,6 +7,8 @@ export interface IResort extends Document {
   slug: string;
   location: string;
   country: string;
+  contactEmail: string;
+  contactPhone: string;
   tagline: string;
   description: string;
   heroImage: string;
@@ -26,6 +28,8 @@ const resortSchema = new Schema<IResort>(
     slug: { type: String, required: true, unique: true, lowercase: true, trim: true },
     location: { type: String, required: true, trim: true },
     country: { type: String, required: true, trim: true },
+    contactEmail: { type: String, trim: true, default: '' },
+    contactPhone: { type: String, trim: true, default: '' },
     tagline: { type: String, default: '' },
     description: { type: String, required: true },
     heroImage: { type: String, required: true },

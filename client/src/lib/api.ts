@@ -30,6 +30,9 @@ export async function apiRequest<T>(
     headers,
   });
 
+  if (res.ok && res.headers.get('content-type')?.startsWith('text/csv')) {
+    return await res.blob() as T;
+  }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     throw new Error(data.error || `Request failed (${res.status})`);
