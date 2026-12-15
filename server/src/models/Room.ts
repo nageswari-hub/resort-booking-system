@@ -2,6 +2,10 @@ import mongoose, { Schema, Document, Types } from 'mongoose';
 
 export type HousekeepingStatus = 'available' | 'occupied' | 'dirty' | 'cleaning' | 'maintenance';
 
+export const CLEANING_ITEMS = [
+  'Bed preparation', 'Bathroom cleaning', 'Floor cleaning', 'Towel replacement', 'Toiletries replenishment',
+] as const;
+
 export interface IRoom extends Document {
   resortId: Types.ObjectId;
   roomTypeId: Types.ObjectId;
@@ -9,6 +13,7 @@ export interface IRoom extends Document {
   floor: number;
   housekeepingStatus: HousekeepingStatus;
   assignedTo?: Types.ObjectId | null;
+  cleaningChecklist: string[];
   isActive: boolean;
   notes?: string;
   createdAt: Date;
@@ -28,6 +33,7 @@ const roomSchema = new Schema<IRoom>(
     },
     isActive: { type: Boolean, default: true },
     assignedTo: { type: Schema.Types.ObjectId, ref: 'User', default: null, select: false },
+    cleaningChecklist: { type: [String], enum: CLEANING_ITEMS, default: [], select: false },
     notes: { type: String, default: '' },
   },
   { timestamps: true }

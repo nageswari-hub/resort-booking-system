@@ -112,6 +112,7 @@ export interface Booking {
 }
 
 export interface RoomUnit {
+  cleaningChecklist?: string[];
   assignedTo?: string | null;
   _id: string;
   isActive?: boolean;

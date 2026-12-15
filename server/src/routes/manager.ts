@@ -771,10 +771,17 @@ router.patch(
       }
     }
 
+    const nextStatus = req.body.housekeepingStatus;
+    if (nextStatus && nextStatus !== existing.housekeepingStatus) {
+      if (['dirty', 'cleaning'].includes(existing.housekeepingStatus) && nextStatus === 'available') {
+        throw new AppError(409, 'Complete the cleaning checklist in the staff dashboard first.');
+      }
+      req.body.cleaningChecklist = [];
+    }
     if (req.body.isActive === false || (req.body.housekeepingStatus && !['dirty', 'cleaning'].includes(req.body.housekeepingStatus))) {
       req.body.assignedTo = null;
     }
-    const room = await Room.findByIdAndUpdate(req.params.id, req.body, {
+    const room = await Room.findOneAndUpdate({ _id: existing._id, housekeepingStatus: existing.housekeepingStatus }, req.body, {
       new: true,
       runValidators: true,
     });
