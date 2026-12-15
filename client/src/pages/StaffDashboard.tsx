@@ -26,8 +26,11 @@ import {
   Loader2,
 } from 'lucide-react';
 import { DashboardShell } from '../components/DashboardShell';
+import { ShiftHandover } from '../components/ShiftHandover';
+import { StaffActivityLog } from '../components/StaffActivityLog';
 import { useAuth } from '../context/AuthContext';
 import { staffGreeting } from '../lib/staffGreeting';
+import { overdueCheckouts, overdueItems, type CheckoutDeadline } from '../lib/overdueCheckouts';
 import { KpiCard } from '../components/KpiCard';
 import { StatusBadge } from '../components/StatusBadge';
 import { apiRequest } from '../lib/api';
@@ -36,11 +39,12 @@ import { Booking, RoomUnit, ServiceRequestItem } from '../types';
 
 interface StaffUser {
   _id: string;
+  assignedResortId?: string;
   fullName: string;
   email: string;
 }
 
-type BookingDetails = Pick<Booking, '_id' | 'bookingCode' | 'checkIn' | 'checkOut' | 'status' | 'guestsCount'> & {
+type BookingDetails = Pick<Booking, '_id' | 'bookingCode' | 'checkIn' | 'checkOut' | 'status' | 'guestsCount' | 'lateCheckoutStatus' | 'requestedCheckoutTime'> & {
   guestId: string | { fullName: string; email?: string; phone?: string } | null;
   roomId: { roomNumber: string } | null;
   roomTypeId: { name: string } | null;
@@ -55,6 +59,20 @@ interface GuestRequest {
 }
 
 interface StaffOverview {
+  checkoutDeadlines: CheckoutDeadline[];
+  ticketDeadlines: Array<Pick<ServiceRequestItem, '_id' | 'priority'> & { due: string; assignee?: string }>;
+  lateCheckouts: Array<Pick<GuestRequest, '_id' | 'guestId' | 'bookingCode'> & {
+    checkOut: string;
+    requestedCheckoutTime: string;
+    lateCheckoutStatus: 'pending' | 'approved' | 'rejected';
+    roomId: Pick<RoomUnit, 'roomNumber'> | null;
+  }>;
+  earlyCheckIns: Array<Pick<GuestRequest, '_id' | 'guestId' | 'bookingCode'> & {
+    checkIn: string;
+    requestedArrivalTime: string;
+    earlyCheckInStatus: 'pending' | 'approved' | 'rejected';
+    roomId: Pick<RoomUnit, 'roomNumber' | 'housekeepingStatus' | 'isActive'> | null;
+  }>;
   specialRequests: GuestRequest[];
   upcomingArrivals: BookingDetails[];
   upcomingDepartures: BookingDetails[];
@@ -69,6 +87,7 @@ interface StaffOverview {
   resorts: Array<{ _id: string; name: string; location: string }>;
   bookings: Booking[];
   rooms: RoomUnit[];
+  cleaningItems: string[];
   occupancy: Record<RoomUnit['housekeepingStatus'] | 'total' | 'percentage', number>;
   tickets: ServiceRequestItem[];
   staffUsers: StaffUser[];
@@ -86,18 +105,42 @@ interface FilterState extends Readonly<typeof emptyRoomFilters> {
   ticketStatus: string;
 }
 
+type RoomChange = Partial<Pick<RoomUnit, 'housekeepingStatus' | 'notes' | 'assignedTo'>> |
+  { cleaningItem: string; checked: boolean };
+
 interface RoomCardProps {
   room: RoomUnit;
-  onStatusChange: (roomId: string, status: RoomUnit['housekeepingStatus']) => void;
-  onNotesChange: (roomId: string, notes: string) => void;
+  onReport: (room: RoomUnit) => void;
+  staffUsers: StaffUser[];
+  cleaningItems: string[];
+  onUpdate: (roomId: string, changes: RoomChange) => Promise<void>;
 }
 
-function RoomCard({ room, onStatusChange, onNotesChange }: RoomCardProps) {
+function RoomCard({ room, staffUsers, cleaningItems, onUpdate, onReport }: RoomCardProps) {
+  const [saving, setSaving] = useState(false);
+  const [roomError, setRoomError] = useState('');
+  const completed = room.cleaningChecklist ?? [];
+  const cleaning = room.housekeepingStatus === 'cleaning';
+  const complete = cleaningItems.length > 0 && cleaningItems.every(item => completed.includes(item));
+  const resortId = typeof room.resortId === 'string' ? room.resortId : room.resortId?._id;
+  const staff = staffUsers.filter(user => user.assignedResortId === resortId);
+  const assignee = staff.find(user => user._id === room.assignedTo);
+  const saveRoom = async (changes: RoomChange) => {
+    setSaving(true);
+    setRoomError('');
+    try {
+      await onUpdate(room._id, changes);
+    } catch (error) {
+      setRoomError(error instanceof Error ? error.message : 'Could not update this room.');
+    } finally {
+      setSaving(false);
+    }
+  };
   const [editingNotes, setEditingNotes] = useState(false);
   const [notesInput, setNotesInput] = useState(room.notes || '');
 
   const handleSaveNotes = () => {
-    onNotesChange(room._id, notesInput);
+    saveRoom({ notes: notesInput });
     setEditingNotes(false);
   };
 
@@ -129,6 +172,43 @@ function RoomCard({ room, onStatusChange, onNotesChange }: RoomCardProps) {
         </div>
         <StatusBadge status={room.housekeepingStatus} />
       </div>
+
+      {(room.housekeepingStatus === 'dirty' || room.housekeepingStatus === 'cleaning') && (
+        <div className="mt-4 border-t border-stone-100 pt-3">
+          <div className="flex items-center justify-between gap-2 text-xs font-semibold text-stone-600">
+            Cleaning task
+            <StatusBadge status={room.housekeepingStatus === 'cleaning' ? 'in_progress' : room.assignedTo ? 'assigned' : 'pending'} />
+          </div>
+          {room.housekeepingStatus === 'dirty' || room.assignedTo ? (
+            <select
+              aria-label={`Cleaning staff for room ${room.roomNumber}`}
+              disabled={saving || !staff.length}
+              value={assignee?._id || ''}
+              onChange={event => saveRoom({ assignedTo: event.target.value })}
+              className="mt-2 w-full cursor-pointer rounded-full border border-stone-300 bg-white px-3 py-2 text-sm text-[#0F2926] disabled:opacity-60"
+            >
+              <option value="" disabled>{!staff.length ? 'No staff available' : room.assignedTo ? 'Reassign cleaning' : 'Assign cleaning'}</option>
+              {staff.map(user => <option key={user._id} value={user._id}>{user.fullName}</option>)}
+            </select>
+          ) : <p className="mt-2 text-sm text-stone-500">Unassigned</p>}
+          {cleaning && (
+            <fieldset disabled={saving} className="mt-4 space-y-2 text-sm text-stone-700">
+              <legend className="mb-2 text-xs font-semibold text-stone-600">
+                Cleaning checklist · {completed.length}/{cleaningItems.length}
+              </legend>
+              {cleaningItems.map(item => (
+                <label key={item} className="flex cursor-pointer items-center gap-2">
+                  <input type="checkbox" className="h-4 w-4 accent-emerald-800"
+                    checked={completed.includes(item)}
+                    onChange={e => saveRoom({ cleaningItem: item, checked: e.target.checked })} />
+                  {item}
+                </label>
+              ))}
+            </fieldset>
+          )}
+        </div>
+      )}
+      {roomError && <p role="alert" className="mt-2 text-xs text-rose-700">{roomError}</p>}
 
       {/* Notes Section */}
       <div className="mt-4 border-t border-stone-100 pt-3">
@@ -189,21 +269,29 @@ function RoomCard({ room, onStatusChange, onNotesChange }: RoomCardProps) {
         {(['available', 'cleaning', 'dirty', 'maintenance'] as const).map((status) => (
           <button
             key={status}
-            onClick={() => onStatusChange(room._id, status)}
-            disabled={room.housekeepingStatus === status}
+            onClick={() => saveRoom({ housekeepingStatus: status })}
+            disabled={saving || room.housekeepingStatus === status ||
+              (cleaning && status === 'dirty') ||
+              (status === 'available' && (room.housekeepingStatus === 'dirty' || (cleaning && !complete)))}
             className={`rounded-full px-2.5 py-1 text-[11px] font-semibold capitalize transition-colors cursor-pointer ${
               room.housekeepingStatus === status
                 ? 'bg-[#0F2926] text-white'
                 : 'bg-[#FAF8F5] text-stone-600 hover:bg-stone-200 disabled:opacity-50 disabled:cursor-not-allowed'
             }`}
           >
-            {status}
+            {cleaning && status === 'available' ? 'Complete cleaning' : status}
           </button>
         ))}
       </div>
+      <button type="button" aria-haspopup="dialog" onClick={() => onReport(room)}
+        className="mt-4 inline-flex cursor-pointer items-center gap-2 text-xs font-semibold text-[#0F2926] hover:underline">
+        <AlertCircle className="h-4 w-4" /> Report maintenance issue
+      </button>
     </div>
   );
 }
+
+const ticketPriorities = ['low', 'normal', 'high', 'urgent'] as const;
 
 export function StaffDashboard() {
   const { user } = useAuth();
@@ -215,8 +303,11 @@ export function StaffDashboard() {
   }, []);
   const greeting = staffGreeting(user, data?.resorts, now);
   const [selectedResortId, setSelectedResortId] = useState<string>('');
-  const [tab, setTab] = useState<'desk' | 'rooms' | 'tickets' | 'requests'>('desk');
+  const [tab, setTab] = useState<'desk' | 'rooms' | 'tickets' | 'requests' | 'early' | 'late' | 'handover' | 'activity'>('desk');
   const [requestError, setRequestError] = useState('');
+  const reportDialog = useRef<HTMLDialogElement>(null);
+  const [reportRoom, setReportRoom] = useState<RoomUnit | null>(null);
+  const [reportError, setReportError] = useState('');
   const [loading, setLoading] = useState(true);
   const [filters, setFilters] = useState<FilterState>({
     search: '',
@@ -281,9 +372,36 @@ export function StaffDashboard() {
   const hasActiveRoomFilters = filters.roomStatus || filters.roomFloor || filters.roomType || filters.roomGuests;
 
   const operationsDay = now.toISOString().slice(0, 10);
+  const [exportDate, setExportDate] = useState<string>();
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState('');
+  async function downloadOperations() {
+    const date = exportDate ?? operationsDay;
+    setExporting(true);
+    setExportError('');
+    try {
+      const params = new URLSearchParams({ date, resortId: selectedResortId });
+      const csv = await apiRequest<Blob>(`/staff/daily-operations.csv?${params}`);
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(csv);
+      link.download = `daily-operations-${date}.csv`;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    } catch {
+      setExportError('Could not download the report. Please try again.');
+    } finally {
+      setExporting(false);
+    }
+  }
+  const ticketFilters = useRef<HTMLDivElement>(null);
+  const overdueTickets = overdueItems(data?.ticketDeadlines ?? [], now);
+  const ticketDelays = new Map(overdueTickets.map(ticket => [ticket._id, ticket.duration]));
   useEffect(() => {
     loadOverview();
   }, [operationsDay]);
+  useEffect(() => {
+    if (filters.ticketStatus === 'overdue' && !loading) loadOverview();
+  }, [now.getTime()]);
 
   const handleCheckIn = (booking: Booking) => {
     setPendingCheckIn(booking);
@@ -328,36 +446,48 @@ export function StaffDashboard() {
     setPendingCheckOut(null);
   };
 
-  const handleRoomStatus = async (
-    roomId: string,
-    housekeepingStatus: RoomUnit['housekeepingStatus']
-  ) => {
+  const updateRoom = async (roomId: string, changes: RoomChange) => {
     await apiRequest(`/staff/rooms/${roomId}/status`, {
       method: 'PATCH',
-      body: JSON.stringify({ housekeepingStatus }),
+      body: JSON.stringify(changes),
     });
     await loadOverview();
   };
 
-  const handleRoomNotes = async (roomId: string, notes: string) => {
-    await apiRequest(`/staff/rooms/${roomId}/status`, {
-      method: 'PATCH',
-      body: JSON.stringify({ notes }),
-    });
-    await loadOverview();
-  };
-
-  const fulfillRequest = async (request: GuestRequest) => {
-    setActionLoading(request._id);
+  const updateRequest = async (id: string, action: 'fulfill-request' | 'early-check-in' | 'late-checkout', body: Record<string, string>) => {
+    setActionLoading(id);
     setRequestError('');
     try {
-      await apiRequest(`/staff/bookings/${request._id}/fulfill-request`, {
+      await apiRequest(`/staff/bookings/${id}/${action}`, {
         method: 'PATCH',
-        body: JSON.stringify({ specialRequests: request.specialRequests }),
+        body: JSON.stringify(body),
       });
       await loadOverview();
     } catch (error) {
-      setRequestError(error instanceof Error ? error.message : 'Unable to fulfill this request.');
+      setRequestError(error instanceof Error ? error.message : 'Unable to update this request.');
+    } finally {
+      setActionLoading(null);
+    }
+  };
+
+  const reportMaintenance = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!reportRoom || actionLoading) return;
+    const fields = new FormData(event.currentTarget);
+    setActionLoading('maintenance');
+    setReportError('');
+    try {
+      await apiRequest('/staff/tickets', {
+        method: 'POST',
+        body: JSON.stringify({
+          roomId: reportRoom._id, description: fields.get('description'), priority: fields.get('priority'),
+        }),
+      });
+      reportDialog.current?.close();
+      updateFilters({ ticketAssignee: '', ticketPriority: '', ticketStatus: '' });
+      setTab('tickets');
+    } catch (error) {
+      setReportError(error instanceof Error ? error.message : 'Could not report the issue.');
     } finally {
       setActionLoading(null);
     }
@@ -397,6 +527,8 @@ export function StaffDashboard() {
   };
 
   const bookings = data?.bookings || [];
+  const overdue = overdueCheckouts(data?.checkoutDeadlines ?? [], now);
+  const timeRequests = tab === 'late' ? data?.lateCheckouts : data?.earlyCheckIns;
   const detailGuest = typeof details?.guestId === 'object' ? details.guestId : null;
   const canViewContact = user?.role === 'admin' ||
     ((user?.role === 'staff' || user?.role === 'manager') &&
@@ -435,7 +567,62 @@ export function StaffDashboard() {
         )
       }
     >
-      <h2 className="text-lg font-semibold text-[#0F2926]">Today’s operations (UTC)</h2>
+      {overdue.length > 0 && (
+        <section aria-label="Overdue checkouts" className="mb-5 rounded-2xl border border-rose-200 bg-rose-50 px-5 py-4 text-rose-900">
+          <h2 className="flex items-center gap-2 font-semibold">
+            <AlertCircle className="h-5 w-5" /> Overdue checkouts ({overdue.length})
+          </h2>
+          <ul className="mt-2 divide-y divide-rose-200">
+            {overdue.map(stay => (
+              <li key={stay._id} className="flex flex-wrap items-center gap-x-4 gap-y-1 py-2 text-sm">
+                <strong>{stay.guestName || 'Guest'}</strong>
+                <span>Room {stay.roomNumber || 'unassigned'}</span>
+                <span>Due {formatDateShort(stay.due)} at {stay.due.slice(11, 16)} UTC</span>
+                <strong className="sm:ml-auto">{stay.duration} overdue</strong>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+      {overdueTickets.length > 0 && (
+        <section aria-label="Overdue service tickets" className="mb-5 rounded-2xl border border-rose-200 bg-rose-50 px-5 py-4 text-rose-900">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="flex items-center gap-2 font-semibold">
+              <AlertCircle className="h-5 w-5" /> Overdue service tickets ({overdueTickets.length})
+            </h2>
+            <button className="cursor-pointer text-sm font-semibold underline" onClick={() => {
+              setTab('tickets');
+              updateFilters({ ticketStatus: 'overdue', ticketPriority: '', ticketAssignee: '' });
+              requestAnimationFrame(() => ticketFilters.current?.scrollIntoView({ block: 'center' }));
+            }}>View overdue tickets</button>
+          </div>
+          <ul className="mt-2 max-h-48 divide-y divide-rose-200 overflow-y-auto">
+            {overdueTickets.map(ticket => (
+              <li key={ticket._id} className="flex flex-wrap items-center gap-x-4 gap-y-1 py-2 text-sm">
+                <span className="font-mono text-xs">#{ticket._id}</span>
+                <StatusBadge status={ticket.priority} />
+                <span>{ticket.assignee || 'Unassigned'}</span>
+                <strong className="sm:ml-auto">{ticket.duration} overdue</strong>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h2 className="text-lg font-semibold text-[#0F2926]">Today’s operations (UTC)</h2>
+        <form className="flex flex-wrap items-center gap-2 text-sm" onSubmit={event => {
+          event.preventDefault();
+          void downloadOperations();
+        }}>
+          <label>Export date (UTC)
+            <input className="ml-2 rounded-lg border p-2" type="date" required max={operationsDay}
+              value={exportDate ?? operationsDay} onChange={event => setExportDate(event.target.value)} />
+          </label>
+          <button className="rounded-lg bg-[#0F2926] px-4 py-2 font-semibold text-white disabled:opacity-50"
+            disabled={exporting || !selectedResortId}>{exporting ? 'Downloading…' : 'Download CSV'}</button>
+          {exportError && <span role="alert" className="text-red-700">{exportError}</span>}
+        </form>
+      </div>
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <KpiCard
           label="Expected Arrivals"
@@ -539,10 +726,14 @@ export function StaffDashboard() {
           { id: 'rooms', label: `Housekeeping Matrix (${rooms.length})` },
           { id: 'tickets', label: `Service Tickets (${tickets.length})` },
           { id: 'requests', label: `Guest Special Requests (${data?.specialRequests.length ?? 0})` },
+          { id: 'early', label: `Early Check-in (${data?.earlyCheckIns.length ?? 0})` },
+          { id: 'late', label: `Late Checkout (${data?.lateCheckouts.length ?? 0})` },
+          { id: 'handover', label: 'Shift Handover' },
+          { id: 'activity', label: 'Activity Log' },
         ].map((item) => (
           <button
             key={item.id}
-            onClick={() => setTab(item.id as typeof tab)}
+            onClick={() => { setRequestError(''); setTab(item.id as typeof tab); }}
             className={`rounded-full px-5 py-2 text-xs font-semibold transition-colors cursor-pointer ${
               tab === item.id
                 ? 'bg-[#0F2926] text-white'
@@ -625,7 +816,7 @@ export function StaffDashboard() {
 
       {/* Ticket Filters - only show on tickets tab */}
       {tab === 'tickets' && data && (
-        <div className="mt-4 flex flex-col sm:flex-row gap-3 items-start sm:items-center">
+        <div ref={ticketFilters} className="mt-4 flex flex-col sm:flex-row gap-3 items-start sm:items-center">
           {/* Assignee Filter */}
           <div className="relative w-full sm:w-48">
             <UserPlus className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-stone-400" />
@@ -672,6 +863,7 @@ export function StaffDashboard() {
           {/* Status Filter */}
           <div className="relative w-full sm:w-40">
             <select
+              aria-label="Ticket status"
               value={filters.ticketStatus}
               onChange={(e) => handleFilterChange('ticketStatus', e.target.value)}
               className="w-full appearance-none pl-3 pr-8 py-2 text-sm border border-stone-300 rounded-full bg-white text-[#0F2926] focus:outline-none focus:ring-2 focus:ring-[#9E7840] focus:border-transparent cursor-pointer"
@@ -679,6 +871,7 @@ export function StaffDashboard() {
               <option value="">All Statuses</option>
               <option value="open">Open</option>
               <option value="in_progress">In Progress</option>
+              <option value="overdue">Overdue ({overdueTickets.length})</option>
               <option value="resolved">Resolved</option>
             </select>
             <span className="absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none text-stone-400">
@@ -870,6 +1063,51 @@ export function StaffDashboard() {
             </table>
           )}
         </div>
+      ) : tab === 'activity' ? (
+        selectedResortId ? <StaffActivityLog key={selectedResortId} resortId={selectedResortId} />
+          : <p className="mt-6 text-sm text-stone-600">Select a resort to view activity.</p>
+      ) : tab === 'handover' ? (
+        selectedResortId ? <ShiftHandover key={selectedResortId} resortId={selectedResortId} />
+          : <p className="mt-6 text-sm text-stone-600">Select a resort to view and add handover notes.</p>
+      ) : tab === 'early' || tab === 'late' ? (
+        <section aria-label={tab === 'late' ? 'Late checkout requests' : 'Early check-in requests'} className="mt-6 space-y-3">
+          {requestError && <p role="alert" className="text-sm text-rose-700">{requestError}</p>}
+          {!timeRequests?.length ? (
+            <p className="text-sm text-stone-600">{tab === 'late' ? 'No late checkout requests for active stays.' : 'No early check-in requests for confirmed bookings.'}</p>
+          ) : <p className="text-sm text-stone-600">Times are local to the resort. {tab === 'late'
+            ? 'Approval updates the scheduled checkout time. The guest stays checked in.'
+            : 'Approval leaves the guest booked until front desk check-in.'}</p>}
+          {timeRequests?.map(item => {
+            const late = 'lateCheckoutStatus' in item;
+            const action = late ? 'late-checkout' : 'early-check-in';
+            const status = late ? item.lateCheckoutStatus : item.earlyCheckInStatus;
+            const date = late ? item.checkOut : item.checkIn;
+            const ready = late || (item.roomId?.isActive && item.roomId.housekeepingStatus === 'available');
+            const eligible = ready && date.slice(0, 10) >= operationsDay;
+            return (
+              <article key={item._id} className="flex flex-wrap items-center gap-4 rounded-2xl border border-stone-200 bg-white p-5 shadow-xs">
+                <div className="flex-1 basis-60">
+                  <h3 className="font-semibold text-[#0F2926]">{item.guestId?.fullName || 'Guest'}
+                    <span className="ml-3 font-mono text-xs text-[#9E7840]">{item.bookingCode}</span>
+                  </h3>
+                  <p className="mt-1 text-sm text-stone-600">Requested {late ? 'checkout' : 'arrival'} · {formatDateShort(date)} at <strong>{late ? item.requestedCheckoutTime : item.requestedArrivalTime}</strong></p>
+                </div>
+                <span className="text-sm text-stone-600">Room {item.roomId?.roomNumber || 'unassigned'}{!late && (ready ? ' · Ready' : ' · Not ready')}</span>
+                <StatusBadge status={status} />
+                {status === 'pending' && (
+                  <div className="flex gap-2">
+                    <button disabled={!eligible || !!actionLoading || loading}
+                      onClick={() => updateRequest(item._id, action, { decision: 'approved' })}
+                      className="cursor-pointer rounded-full bg-[#0F2926] px-4 py-2 text-xs font-semibold text-white disabled:opacity-40">Approve</button>
+                    <button disabled={!!actionLoading || loading}
+                      onClick={() => updateRequest(item._id, action, { decision: 'rejected' })}
+                      className="cursor-pointer rounded-full border border-rose-200 px-4 py-2 text-xs font-semibold text-rose-700 disabled:opacity-40">Reject</button>
+                  </div>
+                )}
+              </article>
+            );
+          })}
+        </section>
       ) : tab === 'requests' ? (
         <section aria-label="Guest special requests" className="mt-6 space-y-3">
           {requestError && <p role="alert" className="text-sm text-rose-700">{requestError}</p>}
@@ -889,7 +1127,7 @@ export function StaffDashboard() {
               {!request.specialRequestsFulfilled && (
                 <button
                   disabled={!!actionLoading || loading}
-                  onClick={() => fulfillRequest(request)}
+                  onClick={() => updateRequest(request._id, 'fulfill-request', { specialRequests: request.specialRequests })}
                   className="inline-flex cursor-pointer items-center gap-2 rounded-full bg-[#0F2926] px-4 py-2 text-xs font-semibold text-white disabled:opacity-50"
                 >
                   <CheckCircle2 className="h-4 w-4" />
@@ -906,19 +1144,32 @@ export function StaffDashboard() {
             <RoomCard
               key={room._id}
               room={room}
-              onStatusChange={handleRoomStatus}
-              onNotesChange={handleRoomNotes}
+              staffUsers={data?.staffUsers ?? []}
+              cleaningItems={data?.cleaningItems ?? []}
+              onUpdate={updateRoom}
+              onReport={room => {
+                setReportRoom(room);
+                setReportError('');
+                reportDialog.current?.showModal();
+              }}
             />
           ))}
         </div>
       ) : (
         <div className="mt-6 grid gap-4 md:grid-cols-2">
+          {!loading && !tickets.length && <p className="text-sm text-stone-600">No tickets match these filters.</p>}
           {tickets.map((t) => (
             <div
               key={t._id}
-              className="flex flex-col justify-between rounded-2xl border border-stone-200 bg-white p-5 shadow-xs"
+              className={`flex flex-col justify-between rounded-2xl border bg-white p-5 shadow-xs ${ticketDelays.has(t._id) ? 'border-rose-400 ring-1 ring-rose-200' : 'border-stone-200'}`}
             >
               <div>
+                {ticketDelays.has(t._id) && (
+                  <div className="mb-3 flex flex-wrap items-center justify-between gap-1 text-xs text-rose-800">
+                    <span className="font-mono">#{t._id}</span>
+                    <strong>{ticketDelays.get(t._id)} overdue</strong>
+                  </div>
+                )}
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
                     <span className="text-xs font-bold uppercase tracking-wider text-[#9E7840]">
@@ -929,10 +1180,10 @@ export function StaffDashboard() {
                   <StatusBadge status={t.status} />
                 </div>
                 <h3 className="mt-2 font-semibold text-[#0F2926]">{t.title}</h3>
-                {t.notes && <p className="mt-1 text-xs text-stone-600">{t.notes}</p>}
+                {t.notes && <p className="mt-1 whitespace-pre-wrap break-words text-sm text-stone-600">{t.notes}</p>}
                 <p className="mt-2 text-xs text-stone-500">
-                  Guest: {t.guestId?.fullName} • Room {t.roomId?.roomNumber || 'N/A'} (
-                  {t.bookingId?.bookingCode})
+                  {t.bookingId ? `Guest: ${t.guestId?.fullName || 'Guest'} • Room ${t.roomId?.roomNumber || 'N/A'} (${t.bookingId.bookingCode})`
+                    : `Staff report • ${t.resortId?.name || 'Resort'}`}
                 </p>
                 {t.assignedTo && (
                   <p className="mt-1 text-xs text-stone-500 flex items-center gap-1">
@@ -940,6 +1191,27 @@ export function StaffDashboard() {
                     Assigned: {t.assignedTo.fullName}
                   </p>
                 )}
+                <details className="mt-4 rounded-xl bg-[#FAF8F5] px-4 py-3">
+                  <summary className="cursor-pointer text-sm font-semibold text-[#0F2926]">
+                    Activity timeline ({t.activity?.length ?? 0})
+                  </summary>
+                  {!t.activity?.length && <p className="mt-2 text-xs text-stone-600">No recorded activity.</p>}
+                  <ol className="ml-1 mt-3 max-h-72 overflow-y-auto pl-2">
+                    {t.activity?.map((event, index) => (
+                      <li key={`${event.createdAt}-${index}`} className="relative border-l border-stone-300 pb-4 pl-4 last:pb-0">
+                        <span className="absolute -left-1 top-1.5 h-2 w-2 rounded-full bg-[#9E7840]" />
+                        <p className="break-words text-sm font-medium text-[#0F2926] first-letter:uppercase">
+                          {event.description.replaceAll(' -> ', ' → ').replaceAll('in_progress', 'in progress')}
+                        </p>
+                        <p className="mt-1 text-xs text-stone-600">
+                          {event.actor || 'Actor not recorded'} · <time dateTime={event.createdAt}>
+                            {formatDateShort(event.createdAt)} {event.createdAt.slice(11, 19)} UTC
+                          </time>
+                        </p>
+                      </li>
+                    ))}
+                  </ol>
+                </details>
               </div>
 
               <div className="mt-4 flex flex-col gap-2 border-t border-stone-100 pt-3">
@@ -965,10 +1237,7 @@ export function StaffDashboard() {
                   onChange={(e) => handleTicketPriority(t._id, e.target.value as ServiceRequestItem['priority'])}
                   className="w-full appearance-none pl-3 pr-8 py-2 text-sm border border-stone-300 rounded-full bg-white text-[#0F2926] focus:outline-none focus:ring-2 focus:ring-[#9E7840] focus:border-transparent cursor-pointer"
                 >
-                  <option value="low">Low</option>
-                  <option value="normal">Normal</option>
-                  <option value="high">High</option>
-                  <option value="urgent">Urgent</option>
+                  {ticketPriorities.map(p => <option key={p} value={p}>{p[0].toUpperCase() + p.slice(1)}</option>)}
                 </select>
 
                 {/* Status actions */}
@@ -996,6 +1265,31 @@ export function StaffDashboard() {
           ))}
         </div>
       )}
+
+      <dialog ref={reportDialog} aria-labelledby="maintenance-title" onClose={e => {
+        e.currentTarget.querySelector('form')?.reset();
+        setReportRoom(null);
+      }}
+        className="m-auto w-[calc(100%-2rem)] max-w-md rounded-2xl bg-white p-6 shadow-xl backdrop:bg-black/40">
+        <form onSubmit={reportMaintenance} className="space-y-4 text-sm text-[#0F2926]">
+          <h3 id="maintenance-title" className="text-lg font-semibold">Report maintenance · Room {reportRoom?.roomNumber}</h3>
+          <label className="block font-semibold">Issue description
+            <textarea name="description" required minLength={3} maxLength={500} rows={4}
+              className="mt-2 block w-full rounded-xl border border-stone-300 p-3 font-normal" />
+          </label>
+          <label className="block font-semibold">Priority
+            <select name="priority" defaultValue="normal" className="mt-2 block w-full rounded-full border border-stone-300 px-3 py-2 font-normal">
+              {ticketPriorities.map(p => <option key={p} value={p}>{p[0].toUpperCase() + p.slice(1)}</option>)}
+            </select>
+          </label>
+          <p className="text-xs text-stone-600">Creates a service ticket and keeps the current room status.</p>
+          {reportError && <p role="alert" className="text-rose-700">{reportError}</p>}
+          <div className="flex justify-end gap-4">
+            <button type="button" onClick={() => reportDialog.current?.close()} className="cursor-pointer">Cancel</button>
+            <button disabled={!!actionLoading} className="cursor-pointer rounded-full bg-[#0F2926] px-4 py-2 font-semibold text-white disabled:opacity-50">Submit report</button>
+          </div>
+        </form>
+      </dialog>
 
       <dialog
         ref={detailsDialog}
@@ -1037,7 +1331,7 @@ export function StaffDashboard() {
             <dt>Room type</dt><dd>{details.roomTypeId?.name || 'Unavailable'}</dd>
             <dt>Guest count</dt><dd>{details.guestsCount ?? '—'}</dd>
             <dt>Arrival date</dt><dd>{formatDateShort(details.checkIn)}</dd>
-            <dt>Departure date</dt><dd>{formatDateShort(details.checkOut)}</dd>
+            <dt>Departure date</dt><dd>{formatDateShort(details.checkOut)}{details.lateCheckoutStatus === 'approved' && ` · ${details.requestedCheckoutTime}`}</dd>
             <dt>Status</dt><dd><StatusBadge status={details.status} /></dd>
           </dl>
         )}

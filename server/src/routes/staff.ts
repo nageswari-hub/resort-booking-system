@@ -1,14 +1,17 @@
-import { Router } from 'express';
+import { Router, type Request } from 'express';
 import { z } from 'zod';
 import { Booking } from '../models/Booking.js';
-import { Room, HousekeepingStatus } from '../models/Room.js';
+import { Room, HousekeepingStatus, CLEANING_ITEMS } from '../models/Room.js';
 import { ServiceRequest } from '../models/ServiceRequest.js';
+import { AuditLog } from '../models/AuditLog.js';
+import { HandoverNote, handoverCategories } from '../models/HandoverNote.js';
 import { Resort } from '../models/Resort.js';
 import { User } from '../models/User.js';
 import { asyncHandler, AppError } from '../middleware/errorHandler.js';
 import { getScopedResortId, requireAuth, requireRole } from '../middleware/auth.js';
 import { validateBody } from '../middleware/validate.js';
 import { recordAudit } from '../services/audit.js';
+import { env } from '../config/env.js';
 
 const router = Router();
 const guestContactFields = 'fullName email phone';
@@ -18,7 +21,7 @@ router.use(requireAuth, requireRole('staff', 'manager', 'admin'));
 const VALID_ROOM_TRANSITIONS: Record<HousekeepingStatus, HousekeepingStatus[]> = {
   available: ['occupied', 'dirty', 'maintenance'],
   occupied: ['dirty'], // Occupied rooms must be checked out first (becomes dirty)
-  dirty: ['cleaning', 'maintenance', 'available'],
+  dirty: ['cleaning', 'maintenance'],
   cleaning: ['available', 'maintenance'],
   maintenance: ['available', 'dirty'],
 };
@@ -26,25 +29,145 @@ const VALID_ROOM_TRANSITIONS: Record<HousekeepingStatus, HousekeepingStatus[]> =
 const updateRoomStatusSchema = z.object({
   housekeepingStatus: z.enum(['available', 'occupied', 'dirty', 'cleaning', 'maintenance']).optional(),
   notes: z.string().max(300).optional(),
-}).refine((data) => data.housekeepingStatus !== undefined || data.notes !== undefined, {
+}).strict().refine((data) => data.housekeepingStatus !== undefined || data.notes !== undefined, {
   message: 'Either housekeepingStatus or notes must be provided',
-});
+}).or(z.object({ assignedTo: z.string().regex(/^[a-f0-9]{24}$/i) }).strict())
+  .or(z.object({ cleaningItem: z.enum(CLEANING_ITEMS), checked: z.boolean() }).strict());
 
+const ticketPriority = z.enum(['low', 'normal', 'high', 'urgent']);
 const updateTicketSchema = z.object({
   status: z.enum(['open', 'in_progress', 'resolved']).optional(),
   assignedTo: z.string().optional().nullable(),
-  priority: z.enum(['low', 'normal', 'high', 'urgent']).optional(),
+  priority: ticketPriority.optional(),
 });
+
+function staffResortId(req: Request) {
+  const requested = req.query.resortId;
+  if (requested && (typeof requested !== 'string' || !/^[a-f0-9]{24}$/i.test(requested))) {
+    throw new AppError(400, 'Invalid resort.');
+  }
+  const { role, assignedResortId } = req.user!;
+  if (role !== 'admin' && (!assignedResortId || (requested && requested !== assignedResortId))) {
+    throw new AppError(403, 'Access is limited to your assigned resort.');
+  }
+  return getScopedResortId(req, requested as string | undefined);
+}
+
+router.get('/daily-operations.csv', asyncHandler(async (req, res) => {
+  const resortId = staffResortId(req);
+  if (!resortId) throw new AppError(400, 'Select a resort.');
+  const date = z.string().date().parse(req.query.date);
+  const today = new Date().toISOString().slice(0, 10);
+  if (date > today) throw new AppError(400, 'Select today or an earlier date.');
+  const start = new Date(date);
+  const end = new Date(start.getTime() + 86400000);
+  const day = { $gte: start, $lt: end };
+  const stays = { resortId, status: { $ne: 'cancelled' } };
+  const rooms = { resortId, isActive: true };
+  const tickets = { resortId, createdAt: day };
+
+  // Only current room status is stored. Reconstruct past nights from actual stays.
+  const occupiedFilter = date === today
+    ? { housekeepingStatus: 'occupied' }
+    : { _id: { $in: await Booking.distinct('roomId', {
+        ...stays, checkedInAt: { $lt: end },
+        $or: [{ checkedOutAt: { $gte: end } }, { status: 'checked_in', checkedOutAt: null }],
+      }) } };
+  const [arrivals, departures, checkIns, checkouts, total, occupied, open, pending, resolved] = await Promise.all([
+    Booking.countDocuments({ ...stays, checkIn: day }),
+    Booking.countDocuments({ ...stays, checkOut: day }),
+    Booking.countDocuments({ ...stays, checkedInAt: day }),
+    Booking.countDocuments({ ...stays, checkedOutAt: day }),
+    Room.countDocuments(rooms),
+    Room.countDocuments({ ...rooms, ...occupiedFilter }),
+    ServiceRequest.countDocuments({ ...tickets, status: 'open' }),
+    ServiceRequest.countDocuments({ ...tickets, status: 'in_progress' }),
+    ServiceRequest.countDocuments({ ...tickets, status: 'resolved' }),
+  ]);
+
+  // Restrict cells to fixed headings, a validated ISO date and numeric aggregates.
+  const header = 'Date (UTC),Arrivals,Departures,Check-ins,Checkouts,Active rooms,Occupied rooms,Occupancy (%),Tickets created,Open,In progress,Resolved';
+  const row = [date, arrivals, departures, checkIns, checkouts, total, occupied,
+    total ? Math.round(100 * occupied / total) : 0, open + pending + resolved, open, pending, resolved];
+  res.set('Cache-Control', 'no-store').attachment(`daily-operations-${date}.csv`)
+    .type('text/csv').send(`${header}\r\n${row.join(',')}\r\n`);
+}));
+
+const ticketActions = ['SERVICE_REQUEST_CREATED', 'SERVICE_TICKET_UPDATED'];
+const activityFilters = z.object({
+  type: z.enum(['check-in', 'checkout', 'housekeeping', 'ticket']).optional(),
+  date: z.string().date().optional(),
+  page: z.coerce.number().int().positive().max(100000).default(1),
+});
+
+router.get('/activity', asyncHandler(async (req, res) => {
+  const resortId = staffResortId(req);
+  if (!resortId) throw new AppError(400, 'Select a resort to view activity.');
+  const { type, date, page } = activityFilters.parse(req.query);
+  const start = date ? new Date(date) : null;
+  const pageSize = 25;
+
+  // Audit logs have no resort field. Scope by the recorded entity, not the actor's current assignment.
+  const [bookings, rooms, tickets] = await Promise.all([
+    !type || type === 'check-in' || type === 'checkout' ? Booking.distinct('_id', { resortId }) : [],
+    !type || type === 'housekeeping' ? Room.distinct('_id', { resortId }) : [],
+    !type || type === 'ticket' ? ServiceRequest.distinct('_id', { resortId }) : [],
+  ]);
+  const bookingActions = type === 'check-in' ? ['GUEST_CHECKED_IN'] : type === 'checkout'
+    ? ['GUEST_CHECKED_OUT'] : ['GUEST_CHECKED_IN', 'GUEST_CHECKED_OUT'];
+  const logs = await AuditLog.find({
+    createdAt: start ? { $gte: start, $lt: new Date(start.getTime() + 86400000) } : { $type: 'date' },
+    $or: [
+      { entityType: 'Booking', entityId: { $in: bookings.map(String) }, action: { $in: bookingActions } },
+      { entityType: 'Room', entityId: { $in: rooms.map(String) }, action: { $in: ['ROOM_STATUS_UPDATED', 'CLEANING_ASSIGNED', 'CLEANING_REASSIGNED'] } },
+      { entityType: 'ServiceRequest', entityId: { $in: tickets.map(String) }, action: { $in: ticketActions } },
+    ],
+  }).select('action details createdAt actorId actorRole')
+    .populate<{ actorId: { fullName: string } | null }>('actorId', 'fullName')
+    .sort({ createdAt: -1, _id: -1 }).skip((page - 1) * pageSize).limit(pageSize + 1).lean();
+
+  res.json({
+    hasMore: logs.length > pageSize,
+    events: logs.slice(0, pageSize).map(log => ({
+      _id: log._id, action: log.action, details: log.details, createdAt: log.createdAt,
+      actor: log.actorRole === 'guest' ? 'Guest' : log.actorId?.fullName || null,
+    })),
+  });
+}));
+
+router.get('/handover-notes', asyncHandler(async (req, res) => {
+  const resortId = staffResortId(req);
+  if (!resortId) throw new AppError(400, 'Select a resort to view handover notes.');
+  const notes = await HandoverNote.find({ resortId })
+    .select('authorName category note createdAt')
+    .sort({ createdAt: -1, _id: -1 }).lean();
+  res.json({ notes });
+}));
+
+router.post(
+  '/handover-notes',
+  validateBody(z.object({
+    category: z.enum(handoverCategories),
+    note: z.string().trim().min(1).max(1000),
+  }).strict()),
+  asyncHandler(async (req, res) => {
+    const resortId = staffResortId(req);
+    if (!resortId || !await Resort.exists({ _id: resortId, status: { $ne: 'archived' } })) {
+      throw new AppError(400, 'Select a current resort to add a handover note.');
+    }
+    const note = await HandoverNote.create({
+      resortId, authorId: req.user!.userId, authorName: req.user!.fullName,
+      category: req.body.category, note: req.body.note,
+    });
+    res.status(201).json({ note });
+  })
+);
 
 router.get(
   '/overview',
   asyncHandler(async (req, res) => {
-    const requestedResortId = req.query.resortId as string | undefined;
     const staffScope = req.user?.role !== 'admin';
-    if (staffScope && (!req.user?.assignedResortId || (requestedResortId && requestedResortId !== req.user.assignedResortId))) {
-      throw new AppError(403, 'An assigned resort is required to view its bookings.');
-    }
-    const resortId = getScopedResortId(req, requestedResortId);
+    const resortId = staffResortId(req);
 
     const resortFilter = resortId ? { resortId } : {};
 
@@ -108,7 +231,13 @@ router.get(
     if (ticketPriorityFilter && ['low', 'normal', 'high', 'urgent'].includes(ticketPriorityFilter)) {
       ticketQuery.priority = ticketPriorityFilter;
     }
-    if (ticketStatusFilter && ['open', 'in_progress', 'resolved'].includes(ticketStatusFilter)) {
+    const overdueOnly = ticketStatusFilter === 'overdue';
+    if (overdueOnly) {
+      ticketQuery.status = { $in: ['open', 'in_progress'] };
+      ticketQuery.$or = Object.entries(env.ticketHours).map(([priority, hours]) => ({
+        priority, createdAt: { $lt: new Date(now.getTime() - hours * 3600000) },
+      }));
+    } else if (ticketStatusFilter && ['open', 'in_progress', 'resolved'].includes(ticketStatusFilter)) {
       ticketQuery.status = ticketStatusFilter;
     }
 
@@ -117,27 +246,44 @@ router.get(
     // Keep daily totals independent of list filters and result limits.
     const endOfWeek = new Date(startOfToday);
     endOfWeek.setUTCDate(endOfWeek.getUTCDate() + 7);
-    const upcoming = (field: 'checkIn' | 'checkOut', status: string) =>
-      Booking.find({ ...resortFilter, status, [field]: { $gte: startOfToday, $lt: endOfWeek } })
-        .select('bookingCode guestId roomId roomTypeId guestsCount checkIn checkOut status')
-        .populate('guestId', guestContactFields)
-        .populate('roomId', 'roomNumber')
+    const weeklyBookings = (field: 'checkIn' | 'checkOut', status: string) =>
+      Booking.find({ ...resortFilter, status, ...(field === 'checkOut'
+        ? { checkOut: { $lt: endOfWeek }, checkedOutAt: null }
+        : { checkIn: { $gte: startOfToday, $lt: endOfWeek } }) })
+        .select('bookingCode resortId guestId roomId roomTypeId guestsCount checkIn checkOut status lateCheckoutStatus requestedCheckoutTime')
+        .populate<{ guestId: { fullName: string } | null }>('guestId', guestContactFields)
+        .populate<{ roomId: { roomNumber: string } | null }>('roomId', 'roomNumber')
         .populate('roomTypeId', 'name')
         .sort({ [field]: 1, bookingCode: 1 })
         .lean();
-    const [upcomingArrivals, upcomingDepartures, checkIns, checkouts, pendingTickets,
-      specialRequests, resorts, bookings, rooms, tickets, staffUsers] = await Promise.all([
-      upcoming('checkIn', arrivals.status),
-      upcoming('checkOut', departures.status),
+    const [upcomingArrivals, activeDepartures, checkIns, checkouts, pending,
+      earlyCheckIns, lateCheckouts, specialRequests, resorts, bookings, rooms, tickets, staffUsers] = await Promise.all([
+      weeklyBookings('checkIn', arrivals.status),
+      weeklyBookings('checkOut', departures.status),
       Booking.countDocuments({ ...resortFilter, checkedInAt: today }),
       Booking.countDocuments({ ...resortFilter, checkedOutAt: today }),
-      ServiceRequest.countDocuments({ ...resortFilter, status: { $ne: 'resolved' } }),
+      ServiceRequest.find({ ...resortFilter, status: { $in: ['open', 'in_progress'] } })
+        .select('priority createdAt assignedTo')
+        .populate<{ assignedTo: { fullName: string } | null }>('assignedTo', 'fullName')
+        .lean(),
+      Booking.find({ ...resortFilter, status: 'confirmed', earlyCheckInStatus: { $exists: true } })
+        .select('bookingCode guestId roomId checkIn requestedArrivalTime earlyCheckInStatus')
+        .populate('guestId', 'fullName')
+        .populate('roomId', 'roomNumber housekeepingStatus isActive')
+        .sort({ checkIn: 1, requestedArrivalTime: 1 })
+        .lean(),
+      Booking.find({ ...resortFilter, status: 'checked_in', lateCheckoutStatus: { $exists: true } })
+        .select('bookingCode guestId roomId checkOut requestedCheckoutTime lateCheckoutStatus')
+        .populate('guestId', 'fullName')
+        .populate('roomId', 'roomNumber')
+        .sort({ checkOut: 1, requestedCheckoutTime: 1 })
+        .lean(),
       Booking.find({ ...resortFilter, status: { $in: ['confirmed', 'checked_in'] }, specialRequests: /\S/ })
         .select('bookingCode guestId specialRequests specialRequestsFulfilled')
         .populate('guestId', 'fullName')
         .sort({ specialRequestsFulfilled: 1, checkIn: 1 })
         .lean(),
-      Resort.find({ status: { $ne: 'archived' }, ...(staffScope ? { _id: resortId } : {}) }).select('name location').lean(),
+      Resort.find({ status: { $ne: 'archived' }, ...(staffScope ? { _id: resortId } : {}) }).select('name location checkOutTime').lean(),
       Booking.find(bookingQuery)
         .populate('guestId', guestContactFields)
         .populate('roomTypeId', 'name category')
@@ -147,6 +293,7 @@ router.get(
         .limit(200)
         .lean(),
       Room.find({ ...resortFilter, isActive: true })
+        .select('+assignedTo +cleaningChecklist')
         .populate<{ roomTypeId: { _id: string; name: string; maxGuests: number } | null }>(
           'roomTypeId', 'name category basePrice maxGuests'
         )
@@ -160,13 +307,45 @@ router.get(
         .populate('resortId', 'name')
         .populate('assignedTo', 'fullName email')
         .sort({ createdAt: -1 })
-        .limit(60)
+        .limit(overdueOnly ? 0 : 60)
         .lean(),
       User.find({ ...staffResortFilter, role: 'staff', isActive: true })
-        .select('fullName email')
+        .select('fullName email assignedResortId')
         .sort({ fullName: 1 })
         .lean(),
     ]);
+
+    // Audit records have no resort field. Only read events for the scoped tickets above.
+    const ticketLogs = await AuditLog.find({
+      entityType: 'ServiceRequest',
+      entityId: { $in: tickets.map(ticket => String(ticket._id)) },
+      action: { $in: ticketActions },
+    }).select('entityId action details createdAt actorId actorRole actorEmail')
+      .populate<{ actorId: { fullName: string } | null }>('actorId', 'fullName')
+      .sort({ createdAt: 1, _id: 1 }).lean();
+
+    const logsByTicket = new Map<string, typeof ticketLogs>();
+    for (const log of ticketLogs) {
+      if (!log.createdAt) continue;
+      const logs = logsByTicket.get(log.entityId) ?? [];
+      logs.push(log);
+      logsByTicket.set(log.entityId, logs);
+    }
+    const ticketsWithActivity = tickets.map(ticket => {
+      const logs = logsByTicket.get(String(ticket._id)) ?? [];
+      const prefix = `Ticket "${ticket.title}" - `;
+      const activity = logs.map(log => ({
+        createdAt: log.createdAt,
+        actor: log.actorRole === 'guest' ? 'Guest' : log.actorId?.fullName || log.actorEmail || null,
+        description: log.action === 'SERVICE_REQUEST_CREATED' ? 'Ticket created'
+          : log.details.startsWith(prefix) ? log.details.slice(prefix.length) : log.details,
+      }));
+      if (ticket.createdAt && !logs.some(log => log.action === 'SERVICE_REQUEST_CREATED')) {
+        activity.unshift({ createdAt: ticket.createdAt, actor: null, description: 'Ticket created' });
+        activity.sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
+      }
+      return { ...ticket, activity };
+    });
 
     // Housekeeping filters narrow the room list, not the resort's occupancy.
     const counts: Record<HousekeepingStatus, number> = {
@@ -212,24 +391,44 @@ router.get(
     // Apply limit after filtering
     filteredBookings = filteredBookings.slice(0, 80);
 
+    const upcomingDepartures = activeDepartures.filter(b => b.checkOut >= startOfToday);
+    const checkoutTimes = new Map(resorts.map(r => [String(r._id), r.checkOutTime]));
+    // Normal bookings store a date at noon UTC. Only approved extensions override the resort hour.
+    const checkoutDeadlines = activeDepartures.filter(b => b.checkOut < endOfToday).map(b => {
+      const time = b.lateCheckoutStatus === 'approved' ? b.requestedCheckoutTime : checkoutTimes.get(String(b.resortId));
+      const due = new Date(b.checkOut);
+      if (time) {
+        const [hours, minutes] = time.split(':').map(Number);
+        due.setUTCHours(hours, minutes, 0, 0);
+      }
+      return { _id: b._id, guestName: b.guestId?.fullName, roomNumber: b.roomId?.roomNumber, due };
+    });
     const expectedArrivals = upcomingArrivals.filter(b => b.checkIn < endOfToday).length;
     const expectedDepartures = upcomingDepartures.filter(b => b.checkOut < endOfToday).length;
     res.json({
       activeResortId: resortId || null,
       upcomingArrivals,
       upcomingDepartures,
-      operations: { expectedArrivals, expectedDepartures, checkIns, checkouts, pendingTickets },
+      checkoutDeadlines,
+      operations: { expectedArrivals, expectedDepartures, checkIns, checkouts, pendingTickets: pending.length },
+      ticketDeadlines: pending.filter(t => t.createdAt).map(t => ({
+        _id: t._id, priority: t.priority, assignee: t.assignedTo?.fullName,
+        due: new Date(t.createdAt.getTime() + env.ticketHours[t.priority] * 3600000),
+      })),
       resorts,
       bookings: filteredBookings,
+      earlyCheckIns,
+      lateCheckouts,
       specialRequests,
       rooms: filteredRooms,
+      cleaningItems: CLEANING_ITEMS,
       roomOptions: {
         types: Array.from(types, ([id, name]) => ({ id, name })),
         floors: [...floors].sort((a, b) => a - b),
         maxGuests,
       },
       occupancy,
-      tickets,
+      tickets: ticketsWithActivity,
       staffUsers,
       appliedFilters: {
         search,
@@ -244,6 +443,94 @@ router.get(
         roomGuests,
       },
     });
+  })
+);
+
+router.patch(
+  ['/bookings/:id/early-check-in', '/bookings/:id/late-checkout'],
+  validateBody(z.object({ decision: z.enum(['approved', 'rejected']) }).strict()),
+  asyncHandler(async (req, res) => {
+    const { role, assignedResortId } = req.user!;
+    if (role !== 'admin' && !assignedResortId) throw new AppError(403, 'No assigned resort.');
+    const scope = role === 'admin' ? {} : { resortId: assignedResortId };
+    const booking = await Booking.findOne({ _id: req.params.id, ...scope });
+    if (!booking) throw new AppError(404, 'Booking not found.');
+    const { decision } = req.body;
+    if (/\/late-checkout\/?$/i.test(req.path)) {
+      const time = booking.requestedCheckoutTime;
+      const day = new Date(booking.checkOut);
+      day.setUTCHours(0, 0, 0, 0);
+      if (booking.status !== 'checked_in' || booking.checkedOutAt || booking.lateCheckoutStatus !== 'pending' ||
+          !time || day.getTime() < new Date().setUTCHours(0, 0, 0, 0)) {
+        throw new AppError(409, 'An active stay with a pending late checkout request is required.');
+      }
+      const checkout = new Date(day);
+      const [hours, minutes] = time.split(':').map(Number);
+      checkout.setUTCHours(hours, minutes);
+      if (decision === 'approved') {
+        const resort = await Resort.findById(booking.resortId).select('checkInTime checkOutTime');
+        if (!resort || time <= resort.checkOutTime || !booking.roomId) {
+          throw new AppError(409, 'The requested checkout time is no longer eligible.');
+        }
+        // Booking dates are normalized to noon. Use the actual arrival time for same-day turnover.
+        const next = await Booking.find({
+          _id: { $ne: booking._id }, resortId: booking.resortId, roomId: booking.roomId,
+          status: { $in: ['confirmed', 'checked_in'] },
+          checkIn: { $lt: new Date(day.getTime() + 86400000) }, checkOut: { $gt: day },
+        }).select('checkIn status earlyCheckInStatus requestedArrivalTime').lean();
+        if (next.some(b => b.status === 'checked_in' || b.checkIn < day ||
+          (b.earlyCheckInStatus === 'approved' && b.requestedArrivalTime ? b.requestedArrivalTime : resort.checkInTime) < time)) {
+          throw new AppError(409, 'Late checkout conflicts with another booking for this room.');
+        }
+      }
+      const updated = await Booking.findOneAndUpdate({
+        _id: booking._id, resortId: booking.resortId, roomId: booking.roomId, checkOut: booking.checkOut,
+        status: 'checked_in', checkedOutAt: null, lateCheckoutStatus: 'pending', requestedCheckoutTime: time,
+      }, { $set: { lateCheckoutStatus: decision, ...(decision === 'approved' && { checkOut: checkout }) } },
+      { new: true }).select('bookingCode status lateCheckoutStatus checkOut');
+      if (!updated) throw new AppError(409, 'The booking changed. Refresh and try again.');
+      await recordAudit({
+        req, action: 'LATE_CHECKOUT_' + decision.toUpperCase(), entityType: 'Booking',
+        entityId: booking.id, details: `Late checkout ${decision} for ${booking.bookingCode} at ${time}`,
+      });
+      res.json({ booking: updated });
+      return;
+    }
+    if (booking.status !== 'confirmed' || booking.earlyCheckInStatus !== 'pending' || !booking.requestedArrivalTime) {
+      throw new AppError(409, 'This booking has no eligible pending request.');
+    }
+
+    if (decision === 'approved') {
+      const resort = await Resort.findById(booking.resortId).select('checkInTime status');
+      if (!resort || resort.status !== 'active' || booking.requestedArrivalTime >= resort.checkInTime ||
+          booking.checkIn.getTime() < new Date().setUTCHours(0, 0, 0, 0) || booking.checkedInAt || booking.checkedOutAt) {
+        throw new AppError(409, 'This booking is not eligible for early check-in.');
+      }
+      const ready = await Room.exists({
+        _id: booking.roomId, resortId: booking.resortId, roomTypeId: booking.roomTypeId,
+        isActive: true, housekeepingStatus: 'available',
+      });
+      if (!ready) throw new AppError(409, 'The assigned room is not ready for early check-in.');
+      const arrival = new Date(booking.checkIn);
+      const [hour, minute] = booking.requestedArrivalTime.split(':').map(Number);
+      arrival.setUTCHours(hour, minute, 0, 0);
+      if (await Booking.exists({
+        roomId: booking.roomId, resortId: booking.resortId, status: 'checked_in',
+        lateCheckoutStatus: 'approved', checkOut: { $gt: arrival },
+      })) throw new AppError(409, 'Early arrival conflicts with an approved late checkout.');
+    }
+
+    const updated = await Booking.findOneAndUpdate({
+      _id: booking._id, resortId: booking.resortId, roomId: booking.roomId,
+      status: 'confirmed', earlyCheckInStatus: 'pending', checkIn: booking.checkIn,
+      requestedArrivalTime: booking.requestedArrivalTime,
+    }, { $set: { earlyCheckInStatus: decision } }, { new: true }).select('bookingCode status earlyCheckInStatus');
+    if (!updated) throw new AppError(409, 'The booking changed. Refresh and try again.');
+    await recordAudit({
+      req, action: 'EARLY_CHECK_IN_' + decision.toUpperCase(), entityType: 'Booking',
+      entityId: booking.id, details: `Early check-in ${decision} for ${booking.bookingCode}`,
+    });
+    res.json({ booking: updated });
   })
 );
 
@@ -300,7 +587,7 @@ router.post(
     booking.checkedInAt = new Date();
     await booking.save();
 
-    await Room.findByIdAndUpdate(booking.roomId, { housekeepingStatus: 'occupied' });
+    await Room.findByIdAndUpdate(booking.roomId, { housekeepingStatus: 'occupied', assignedTo: null, cleaningChecklist: [] });
 
     await recordAudit({
       req,
@@ -347,7 +634,7 @@ router.post(
     booking.checkedOutAt = new Date();
     await booking.save();
 
-    await Room.findByIdAndUpdate(booking.roomId, { housekeepingStatus: 'dirty' });
+    await Room.findByIdAndUpdate(booking.roomId, { housekeepingStatus: 'dirty', assignedTo: null, cleaningChecklist: [] });
 
     await recordAudit({
       req,
@@ -373,17 +660,55 @@ router.patch(
   '/rooms/:id/status',
   validateBody(updateRoomStatusSchema),
   asyncHandler(async (req, res) => {
-    const { housekeepingStatus, notes } = req.body;
+    const { housekeepingStatus, notes, assignedTo, cleaningItem, checked } = req.body;
 
     // Fetch current room to validate transition and resort scope
-    const currentRoom = await Room.findById(req.params.id).populate('resortId', '_id name');
+    const currentRoom = await Room.findById(req.params.id).select('+assignedTo');
     if (!currentRoom) throw new AppError(404, 'Room not found.');
 
     // Enforce resort scope for non-admin users
     const userResortId = req.user?.assignedResortId;
-    const roomResortId = currentRoom.resortId?._id?.toString() || currentRoom.resortId?.toString();
-    if (req.user?.role !== 'admin' && userResortId && roomResortId !== userResortId) {
+    const roomResortId = currentRoom.resortId.toString();
+    if (req.user?.role !== 'admin' && (!userResortId || roomResortId !== userResortId)) {
       throw new AppError(403, 'Cannot modify rooms outside your assigned resort.');
+    }
+
+    if (!currentRoom.isActive) throw new AppError(409, 'This room is inactive.');
+    if (cleaningItem) {
+      const room = await Room.findOneAndUpdate(
+        { _id: currentRoom._id, resortId: roomResortId, isActive: true, housekeepingStatus: 'cleaning' },
+        checked ? { $addToSet: { cleaningChecklist: cleaningItem } } : { $pull: { cleaningChecklist: cleaningItem } },
+        { new: true }
+      ).select('+cleaningChecklist');
+      if (!room) throw new AppError(409, 'Start cleaning before updating the checklist.');
+      res.json({ room });
+      return;
+    }
+
+    if (assignedTo) {
+      if (!currentRoom.isActive || !(currentRoom.housekeepingStatus === 'dirty' ||
+          (currentRoom.housekeepingStatus === 'cleaning' && currentRoom.assignedTo))) {
+        throw new AppError(409, 'Select a dirty room or an assigned cleaning task.');
+      }
+      const staff = await User.findOne({ _id: assignedTo, role: 'staff', isActive: true }).select('fullName assignedResortId');
+      if (!staff) throw new AppError(400, 'Select an active staff member.');
+      if (staff.assignedResortId?.toString() !== roomResortId) {
+        throw new AppError(403, 'Cleaning staff must belong to the room’s resort.');
+      }
+      if (currentRoom.assignedTo?.equals(staff._id)) throw new AppError(409, 'This task is already assigned to that staff member.');
+
+      // A single assignee on the room keeps reassignment atomic.
+      const room = await Room.findOneAndUpdate({
+        _id: currentRoom._id, resortId: roomResortId, isActive: true,
+        housekeepingStatus: currentRoom.housekeepingStatus, assignedTo: currentRoom.assignedTo ?? null,
+      }, { $set: { assignedTo: staff._id } }, { new: true }).select('+assignedTo');
+      if (!room) throw new AppError(409, 'The cleaning task changed. Refresh and try again.');
+      await recordAudit({
+        req, action: currentRoom.assignedTo ? 'CLEANING_REASSIGNED' : 'CLEANING_ASSIGNED',
+        entityType: 'Room', entityId: room.id, details: `Room ${room.roomNumber} assigned to ${staff.fullName}`,
+      });
+      res.json({ room });
+      return;
     }
 
     // Validate status transition if housekeepingStatus is being changed
@@ -406,18 +731,28 @@ router.patch(
     }
 
     const updateData: Record<string, unknown> = {};
-    if (housekeepingStatus !== undefined) updateData.housekeepingStatus = housekeepingStatus;
+    if (housekeepingStatus !== undefined) {
+      updateData.housekeepingStatus = housekeepingStatus;
+      updateData.cleaningChecklist = [];
+    }
+    if (housekeepingStatus && housekeepingStatus !== 'cleaning') updateData.assignedTo = null;
     if (typeof notes === 'string') updateData.notes = notes;
 
-    const room = await Room.findByIdAndUpdate(
-      req.params.id,
+    // Check the saved items in the same write that marks the room available.
+    const completing = currentRoom.housekeepingStatus === 'cleaning' && housekeepingStatus === 'available';
+    const room = await Room.findOneAndUpdate(
+      {
+        _id: currentRoom._id, resortId: roomResortId, isActive: true,
+        housekeepingStatus: currentRoom.housekeepingStatus,
+        ...(completing && { cleaningChecklist: { $all: [...CLEANING_ITEMS] } }),
+      },
       updateData,
       { new: true }
     )
       .populate('roomTypeId', 'name category')
       .lean();
 
-    if (!room) throw new AppError(404, 'Room not found.');
+    if (!room) throw new AppError(409, completing ? 'Complete every cleaning item first.' : 'Room status changed. Refresh and try again.');
 
     const statusChange = housekeepingStatus !== undefined ? ` -> ${housekeepingStatus}` : '';
     const notesChange = notes ? ` (notes: ${notes})` : '';
@@ -433,6 +768,32 @@ router.patch(
   })
 );
 
+router.post(
+  '/tickets',
+  validateBody(z.object({
+    roomId: z.string().regex(/^[a-f0-9]{24}$/i),
+    description: z.string().trim().min(3).max(500),
+    priority: ticketPriority,
+  }).strict()),
+  asyncHandler(async (req, res) => {
+    const { roomId, description, priority } = req.body;
+    const room = await Room.findOne({ _id: roomId, isActive: true }).select('resortId roomNumber');
+    if (!room) throw new AppError(404, 'Active room not found.');
+    if (req.user!.role !== 'admin' && room.resortId.toString() !== req.user!.assignedResortId) {
+      throw new AppError(403, 'Cannot report issues outside your assigned resort.');
+    }
+    const ticket = await ServiceRequest.create({
+      roomId: room._id, resortId: room.resortId, reportedBy: req.user!.userId,
+      category: 'maintenance', title: `Room ${room.roomNumber} maintenance`, notes: description, priority,
+    });
+    await recordAudit({
+      req, action: 'SERVICE_REQUEST_CREATED', entityType: 'ServiceRequest',
+      entityId: ticket.id, details: `${ticket.title} (${priority})`,
+    });
+    res.status(201).json({ ticket });
+  })
+);
+
 router.patch(
   '/tickets/:id',
   validateBody(updateTicketSchema),
@@ -442,6 +803,9 @@ router.patch(
     // Fetch current ticket for audit comparison
     const currentTicket = await ServiceRequest.findById(req.params.id);
     if (!currentTicket) throw new AppError(404, 'Service ticket not found.');
+    if (req.user!.role !== 'admin' && currentTicket.resortId.toString() !== req.user!.assignedResortId) {
+      throw new AppError(403, 'Cannot update tickets outside your assigned resort.');
+    }
 
     const updateData: Record<string, unknown> = {};
     const auditDetails: string[] = [];
@@ -451,7 +815,7 @@ router.patch(
       auditDetails.push(`status: ${currentTicket.status} -> ${status}`);
     }
 
-    if (assignedTo !== undefined) {
+    if (assignedTo !== undefined && assignedTo !== (currentTicket.assignedTo?.toString() ?? null)) {
       // Validate assignedTo is a valid staff user if provided
       if (assignedTo !== null) {
         const assignee = await User.findById(assignedTo);
@@ -462,7 +826,7 @@ router.patch(
         const ticketResortId = currentTicket.resortId?._id
           ? currentTicket.resortId._id.toString()
           : currentTicket.resortId?.toString();
-        if (req.user!.role !== 'admin' && ticketResortId !== assignee.assignedResortId?.toString()) {
+        if ((currentTicket.reportedBy || req.user!.role !== 'admin') && ticketResortId !== assignee.assignedResortId?.toString()) {
           throw new AppError(403, 'Cannot assign ticket to staff from a different resort.');
         }
       }

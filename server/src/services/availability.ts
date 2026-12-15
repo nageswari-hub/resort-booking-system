@@ -2,6 +2,7 @@ import mongoose, { ClientSession, Types } from 'mongoose';
 import { Booking, IAddOnItem, IPricingBreakdown } from '../models/Booking.js';
 import { PricingRule } from '../models/PricingRule.js';
 import { Room } from '../models/Room.js';
+import { Resort } from '../models/Resort.js';
 import { RoomType } from '../models/RoomType.js';
 import { AppError } from '../middleware/errorHandler.js';
 
@@ -62,12 +63,23 @@ export async function findAvailableRoomsForType(params: {
     roomTypeId,
     status: { $in: ['confirmed', 'checked_in'] },
     checkIn: { $lt: checkOut },
-    checkOut: { $gt: checkIn },
-  }).select('roomId');
+    checkOut: { $gte: new Date(checkIn).setUTCHours(0, 0, 0, 0) },
+  }).select('roomId checkOut lateCheckoutStatus');
   if (session) overlappingQuery.session(session);
   const overlapping = await overlappingQuery.lean();
 
-  const blockedIds = new Set(overlapping.map((b) => b.roomId.toString()));
+  // A late departure may still leave time for the next standard arrival.
+  const arrival = new Date(checkIn);
+  if (overlapping.some(b => b.lateCheckoutStatus === 'approved')) {
+    const resort = await Resort.findById(resortId).select('checkInTime').session(session ?? null);
+    if (resort) {
+      const [hour, minute] = resort.checkInTime.split(':').map(Number);
+      arrival.setUTCHours(hour, minute, 0, 0);
+    }
+  }
+  const blockedIds = new Set(overlapping
+    .filter(b => b.checkOut > (b.lateCheckoutStatus === 'approved' ? arrival : checkIn))
+    .map(b => b.roomId.toString()));
   return rooms.filter((r) => !blockedIds.has(r._id.toString()));
 }
 
@@ -170,8 +182,15 @@ export async function createAtomicBooking(params: {
   guestsCount: number;
   addOnCodes?: string[];
   specialRequests?: string;
+  requestedArrivalTime?: string;
 }) {
   const { checkIn, checkOut, nights } = parseDateRange(params.checkInInput, params.checkOutInput);
+  if (params.requestedArrivalTime) {
+    const resort = await Resort.findById(params.resortId).select('checkInTime');
+    if (!resort || params.requestedArrivalTime >= resort.checkInTime) {
+      throw new AppError(400, 'Early arrival must be before the resort check-in time.');
+    }
+  }
 
   return runWithOptionalTransaction(async (session) => {
     const roomTypeQuery = RoomType.findOne({ _id: params.roomTypeId, resortId: params.resortId });
@@ -232,6 +251,8 @@ export async function createAtomicBooking(params: {
           status: 'confirmed',
           paymentStatus: 'paid',
           specialRequests: params.specialRequests || '',
+          requestedArrivalTime: params.requestedArrivalTime,
+          earlyCheckInStatus: params.requestedArrivalTime ? 'pending' : undefined,
         },
       ],
       session ? { session } : undefined

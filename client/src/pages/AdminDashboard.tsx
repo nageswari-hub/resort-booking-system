@@ -19,9 +19,13 @@ import { AdminResortOnboarding } from '../components/AdminResortOnboarding';
 import { KpiCard } from '../components/KpiCard';
 import { StatusBadge } from '../components/StatusBadge';
 import { apiRequest } from '../lib/api';
-import { filterResortsByName } from '../lib/resortSearch.js';
+import { filterResortsByName, shouldClearResortSearchOnEscape } from '../lib/resortSearch.js';
+import { sortResortsByName, type ResortNameSortDirection } from '../lib/adminResortSort.js';
+import { getAdminResortStatusSummary } from '../lib/adminResortStatusSummary.js';
+import { getResortProfileCompleteness } from '../lib/resortProfileCompleteness.js';
 import { copyTextToClipboard } from '../lib/clipboard.js';
 import { getAdminOverviewStats, getAdminSection } from '../lib/adminOverview.js';
+import { formatAccountCreatedAt } from '../lib/accountCreatedAt.js';
 import { adminUserRoles, buildAdminUserQuery, sortAdminUsers } from '../lib/adminUserFilters.js';
 import { getAdminUserStatus } from '../lib/adminUserStatus.js';
 import { getAdminUserResultCountLabel } from '../lib/adminUserResultCount.js';
@@ -37,7 +41,7 @@ interface AdminOverviewResponse {
     email: string;
     role: UserRole;
     isActive?: boolean;
-    createdAt: string;
+    createdAt?: string | null;
     assignedResortId?: { _id: string; name: string } | null;
   }>;
   recentBookings: Array<{
@@ -79,6 +83,7 @@ export function AdminDashboard() {
   const [userIdCopyFeedback, setUserIdCopyFeedback] = useState<{ userId: string; message: string; error: boolean } | null>(null);
   const [overviewError, setOverviewError] = useState('');
   const [resortSearch, setResortSearch] = useState('');
+  const [resortNameSort, setResortNameSort] = useState<ResortNameSortDirection>('asc');
   const [userSearch, setUserSearch] = useState('');
   const [userRoleFilter, setUserRoleFilter] = useState<UserRole | 'all'>('all');
   const [userStatusFilter, setUserStatusFilter] = useState<'all' | 'active' | 'suspended'>('all');
@@ -255,8 +260,9 @@ export function AdminDashboard() {
   };
 
   const filteredResorts = data
-    ? filterResortsByName(data.resorts, resortSearch)
+    ? sortResortsByName(filterResortsByName(data.resorts, resortSearch), resortNameSort)
     : [];
+  const resortStatusSummary = getAdminResortStatusSummary(data?.resorts ?? []);
 
   const overviewStats = data ? getAdminOverviewStats(data) : null;
   const users = userPageData?.users || [];
@@ -381,21 +387,59 @@ export function AdminDashboard() {
             {tab === 'resorts' && (
               <div className="mt-6 grid gap-6 lg:grid-cols-12">
                 <div className="space-y-4 lg:col-span-7">
-                  <input
-                    type="search"
-                    value={resortSearch}
-                    onChange={(event) => setResortSearch(event.target.value)}
-                    placeholder="Search resorts by name"
-                    aria-label="Search resorts by name"
-                    className="w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2.5 text-sm"
-                  />
+                  <div className="grid grid-cols-3 gap-2 rounded-2xl border border-stone-200 bg-white p-3 shadow-xs sm:gap-4 sm:p-4" aria-label="Resort status summary">
+                    <div className="text-center">
+                      <p className="text-lg font-bold text-[#0F2926]">{resortStatusSummary.total}</p>
+                      <p className="text-[11px] text-stone-500 sm:text-xs">Total</p>
+                    </div>
+                    <div className="text-center">
+                      <p className="text-lg font-bold text-emerald-700">{resortStatusSummary.active}</p>
+                      <p className="text-[11px] text-stone-500 sm:text-xs">Active</p>
+                    </div>
+                    <div className="text-center">
+                      <p className="text-lg font-bold text-stone-600">{resortStatusSummary.inactive}</p>
+                      <p className="text-[11px] text-stone-500 sm:text-xs">Inactive</p>
+                    </div>
+                  </div>
+                  <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_auto]">
+                    <input
+                      type="search"
+                      value={resortSearch}
+                      onChange={(event) => setResortSearch(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (shouldClearResortSearchOnEscape(event.key, resortSearch)) {
+                          event.preventDefault();
+                          setResortSearch('');
+                        }
+                      }}
+                      placeholder="Search resorts by name"
+                      aria-label="Search resorts by name"
+                      className="w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2.5 text-sm"
+                    />
+                    <select
+                      value={resortNameSort}
+                      onChange={(event) => setResortNameSort(event.target.value as ResortNameSortDirection)}
+                      aria-label="Sort resorts by name"
+                      className="rounded-xl border border-stone-300 bg-white px-3.5 py-2.5 text-sm"
+                    >
+                      <option value="asc">Name: A–Z</option>
+                      <option value="desc">Name: Z–A</option>
+                    </select>
+                  </div>
 
                   {filteredResorts.length === 0 ? (
                     <p className="rounded-2xl border border-stone-200 bg-white px-5 py-8 text-center text-sm text-stone-500">
                       No resorts match “{resortSearch}”.
                     </p>
                   ) : (
-                    filteredResorts.map((r) => (
+                    filteredResorts.map((r) => {
+                      const completeness = getResortProfileCompleteness(r);
+                      const completenessStyles = completeness.status === 'complete'
+                        ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                        : completeness.status === 'partial'
+                          ? 'border-amber-200 bg-amber-50 text-amber-800'
+                          : 'border-rose-200 bg-rose-50 text-rose-800';
+                      return (
                       <div
                         key={r._id}
                         className="flex flex-wrap items-center justify-between gap-4 rounded-3xl border border-stone-200 bg-white p-5 shadow-xs"
@@ -412,6 +456,13 @@ export function AdminDashboard() {
                                 {r.name}
                               </h3>
                               <StatusBadge status={r.status} />
+                              <span
+                                role="status"
+                                aria-label={`Profile ${completeness.percentage}% complete`}
+                                className={`rounded-full border px-2.5 py-1 text-[11px] font-semibold ${completenessStyles}`}
+                              >
+                                {completeness.percentage}% Complete
+                              </span>
                             </div>
                             <p className="text-xs text-stone-500">
                               {r.location}, {r.country}
@@ -440,7 +491,8 @@ export function AdminDashboard() {
                           <option value="archived">Archived</option>
                         </select>
                       </div>
-                    ))
+                      );
+                    })
                   )}
                 </div>
 
@@ -559,6 +611,7 @@ export function AdminDashboard() {
                           <th className="px-5 py-3.5">Email</th>
                           <th className="px-5 py-3.5">Role</th>
                           <th className="px-5 py-3.5">Account Status</th>
+                          <th className="whitespace-nowrap px-5 py-3.5">Joined</th>
                           <th className="px-5 py-3.5">Assigned Resort</th>
                         </tr>
                       </thead>
@@ -638,6 +691,9 @@ export function AdminDashboard() {
                             </td>
                             <td className="px-5 py-3.5">
                               <StatusBadge status={getAdminUserStatus(u.isActive)} />
+                            </td>
+                            <td className="whitespace-nowrap px-5 py-3.5 text-xs text-stone-600">
+                              {formatAccountCreatedAt(u.createdAt)}
                             </td>
                             <td className="px-5 py-3.5">
                               <select

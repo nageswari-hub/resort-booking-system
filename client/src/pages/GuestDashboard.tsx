@@ -5,6 +5,7 @@ import {
   CalendarCheck,
   ConciergeBell,
   CreditCard,
+  Heart,
   Plus,
   Printer,
   Sparkles,
@@ -16,7 +17,7 @@ import { StatusBadge } from '../components/StatusBadge';
 import { useAuth } from '../context/AuthContext';
 import { apiRequest } from '../lib/api';
 import { formatCurrencyExact, formatDateShort } from '../lib/format';
-import { Booking, ServiceRequestItem } from '../types';
+import { Booking, Resort, ServiceRequestItem } from '../types';
 
 const SERVICE_REQUEST_STEPS = [
   { status: 'open', label: 'Open' },
@@ -28,6 +29,9 @@ export function GuestDashboard() {
   const { user, updateProfile } = useAuth();
   const [bookings, setBookings] = useState<Booking[]>([]);
   const [requests, setRequests] = useState<ServiceRequestItem[]>([]);
+  const [favoriteResorts, setFavoriteResorts] = useState<Resort[]>([]);
+  const [removingFavoriteId, setRemovingFavoriteId] = useState<string | null>(null);
+  const [favoriteError, setFavoriteError] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [printingBookingId, setPrintingBookingId] = useState<string | null>(null);
@@ -54,13 +58,29 @@ export function GuestDashboard() {
 
   const loadData = async () => {
     setLoading(true);
+    setFavoriteError('');
     try {
-      const [bRes, rRes] = await Promise.all([
+      const favoriteRequest =
+        user?.role === 'guest'
+          ? apiRequest<{ favorites: Resort[] }>('/guest/favorites').catch((err) => {
+              setFavoriteError(
+                err instanceof Error ? err.message : 'Could not load favorite resorts.'
+              );
+              return null;
+            })
+          : Promise.resolve(null);
+      const [bRes, rRes, favoriteRes] = await Promise.all([
         apiRequest<{ bookings: Booking[] }>('/bookings/my'),
         apiRequest<{ requests: ServiceRequestItem[] }>('/guest-services'),
+        favoriteRequest,
       ]);
       setBookings(bRes.bookings);
       setRequests(rRes.requests);
+      if (favoriteRes) {
+        setFavoriteResorts(favoriteRes.favorites);
+      } else if (user?.role !== 'guest') {
+        setFavoriteResorts([]);
+      }
       setSpecialRequestDrafts(
         Object.fromEntries(
           bRes.bookings.map((booking) => [booking._id, booking.specialRequests || ''])
@@ -118,30 +138,34 @@ export function GuestDashboard() {
     }
   };
 
-  const handleSaveSpecialRequests = async (
+  const handleBookingRequest = async (
     e: React.FormEvent<HTMLFormElement>,
-    bookingId: string
+    bookingId: string,
+    lateCheckout = false
   ) => {
     e.preventDefault();
     setSavingRequestId(bookingId);
     setReservationFeedback((current) => ({ ...current, [bookingId]: null }));
     try {
       const { booking } = await apiRequest<{
-        booking: { _id: string; specialRequests?: string };
+        booking: Booking;
       }>(`/bookings/${bookingId}`, {
         method: 'PATCH',
-        body: JSON.stringify({ specialRequests: specialRequestDrafts[bookingId] ?? '' }),
+        body: JSON.stringify(lateCheckout
+          ? { requestedCheckoutTime: new FormData(e.currentTarget).get('requestedCheckoutTime') }
+          : { specialRequests: specialRequestDrafts[bookingId] ?? '' }),
       });
       const savedRequests = booking.specialRequests || '';
       setBookings((current) =>
         current.map((item) =>
-          item._id === bookingId ? { ...item, specialRequests: savedRequests } : item
+          item._id === bookingId ? { ...item, specialRequests: savedRequests,
+            requestedCheckoutTime: booking.requestedCheckoutTime, lateCheckoutStatus: booking.lateCheckoutStatus } : item
         )
       );
-      setSpecialRequestDrafts((current) => ({ ...current, [bookingId]: savedRequests }));
+      if (!lateCheckout) setSpecialRequestDrafts((current) => ({ ...current, [bookingId]: savedRequests }));
       setReservationFeedback((current) => ({
         ...current,
-        [bookingId]: { type: 'success', message: 'Reservation notes saved.' },
+        [bookingId]: { type: 'success', message: lateCheckout ? 'Late checkout requested.' : 'Reservation notes saved.' },
       }));
     } catch (err) {
       setReservationFeedback((current) => ({
@@ -160,6 +184,21 @@ export function GuestDashboard() {
     document.body.classList.add('printing-itinerary');
     setPrintingBookingId(bookingId);
     window.requestAnimationFrame(() => window.print());
+  };
+
+  const handleRemoveFavorite = async (resortId: string) => {
+    setRemovingFavoriteId(resortId);
+    setFavoriteError('');
+    try {
+      const result = await apiRequest<{ favorites: Resort[] }>(`/guest/favorites/${resortId}`, {
+        method: 'DELETE',
+      });
+      setFavoriteResorts(result.favorites);
+    } catch (err) {
+      setFavoriteError(err instanceof Error ? err.message : 'Could not remove favorite resort.');
+    } finally {
+      setRemovingFavoriteId(null);
+    }
   };
 
   const handleCancelBooking = async (bookingId: string) => {
@@ -383,6 +422,77 @@ export function GuestDashboard() {
         </div>
       )}
 
+      {user?.role === 'guest' && (
+        <section className="mt-8" aria-labelledby="guest-favorite-resorts-heading">
+          <div className="mb-4 flex items-center gap-2">
+            <Heart className="h-5 w-5 text-[#9E7840]" />
+            <h2
+              id="guest-favorite-resorts-heading"
+              className="font-serif-display text-2xl font-bold text-[#0F2926]"
+            >
+              Favorite Resorts
+            </h2>
+          </div>
+          {loading ? (
+            <div className="h-32 animate-pulse rounded-2xl bg-stone-200/70" />
+          ) : (
+            <>
+              {favoriteError && (
+                <p
+                  role="alert"
+                  className="mb-4 rounded-2xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-700"
+                >
+                  Could not load or update your favorite resorts: {favoriteError}
+                </p>
+              )}
+              {favoriteResorts.length === 0 ? (
+                favoriteError ? null : (
+                  <div className="rounded-3xl border border-stone-200 bg-white p-8 text-center">
+                    <p className="text-sm text-stone-600">You haven&apos;t saved any resorts yet.</p>
+                    <Link
+                      to="/"
+                      className="mt-3 inline-block text-sm font-semibold text-[#0F2926] underline"
+                    >
+                      Explore resorts
+                    </Link>
+                  </div>
+                )
+              ) : (
+                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                  {favoriteResorts.map((resort) => (
+                    <article
+                      key={resort._id}
+                      className="overflow-hidden rounded-2xl border border-stone-200 bg-white shadow-xs"
+                    >
+                      <Link to={`/resorts/${resort.slug}`} className="block">
+                        <img src={resort.heroImage} alt="" className="h-36 w-full object-cover" />
+                        <div className="p-4">
+                          <h3 className="font-semibold text-[#0F2926]">{resort.name}</h3>
+                          <p className="mt-1 text-xs text-stone-600">
+                            {resort.location}, {resort.country}
+                          </p>
+                        </div>
+                      </Link>
+                      <div className="px-4 pb-4">
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveFavorite(resort._id)}
+                          disabled={removingFavoriteId !== null}
+                          aria-label={`Remove ${resort.name} from favorites`}
+                          className="rounded-full border border-stone-300 px-3 py-1.5 text-xs font-semibold text-stone-700 hover:bg-stone-100 disabled:opacity-50"
+                        >
+                          {removingFavoriteId === resort._id ? 'Removing...' : 'Remove favorite'}
+                        </button>
+                      </div>
+                    </article>
+                  ))}
+                </div>
+              )}
+            </>
+          )}
+        </section>
+      )}
+
       <div className="mt-8 grid gap-8 lg:grid-cols-12">
         {/* Left: Reservations List */}
         <div className="space-y-4 lg:col-span-7">
@@ -452,7 +562,7 @@ export function GuestDashboard() {
                     <span className="block text-[10px] uppercase tracking-wider text-stone-400">
                       Check-Out
                     </span>
-                    <strong>{formatDateShort(b.checkOut)}</strong>
+                    <strong>{formatDateShort(b.checkOut)}{b.lateCheckoutStatus === 'approved' && ` · ${b.requestedCheckoutTime}`}</strong>
                   </div>
                   <div>
                     <span className="block text-[10px] uppercase tracking-wider text-stone-400">
@@ -475,9 +585,19 @@ export function GuestDashboard() {
                   </div>
                 )}
 
+                {b.status === 'checked_in' && (b.lateCheckoutStatus ? (
+                  <p className="mt-4 text-sm">Late checkout at {b.requestedCheckoutTime} · <StatusBadge status={b.lateCheckoutStatus} /></p>
+                ) : (
+                  <form className="mt-4 flex flex-wrap items-center gap-2 text-sm" onSubmit={e => handleBookingRequest(e, b._id, true)}>
+                    <label>Late checkout after {b.resortId?.checkOutTime}
+                      <input required type="time" name="requestedCheckoutTime" className="ml-2 rounded-lg border border-stone-300 p-2" />
+                    </label>
+                    <button disabled={savingRequestId === b._id} className="rounded-full bg-[#0F2926] px-4 py-2 text-xs font-semibold text-white">Request late checkout</button>
+                  </form>
+                ))}
                 {['confirmed', 'checked_in'].includes(b.status) ? (
                   <form
-                    onSubmit={(e) => handleSaveSpecialRequests(e, b._id)}
+                    onSubmit={(e) => handleBookingRequest(e, b._id)}
                     className="mt-4 border-t border-stone-100 pt-3"
                   >
                     <label

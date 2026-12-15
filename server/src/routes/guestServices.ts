@@ -44,6 +44,9 @@ router.post(
     if (booking.guestId.toString() !== req.user!.userId && req.user!.role === 'guest') {
       throw new AppError(403, 'You can only request services for your own reservations.');
     }
+    if (['staff', 'manager'].includes(req.user!.role) && booking.resortId.toString() !== req.user!.assignedResortId) {
+      throw new AppError(403, 'Cannot request services outside your assigned resort.');
+    }
     if (booking.status === 'cancelled') {
       throw new AppError(400, 'Cannot submit service requests for a cancelled booking.');
     }

@@ -8,6 +8,7 @@ export interface IUser extends Document {
   passwordHash: string;
   role: UserRole;
   assignedResortId?: Types.ObjectId | null;
+  favoriteResortIds?: Types.ObjectId[];
   phone?: string;
   isActive: boolean;
   createdAt: Date;
@@ -26,6 +27,11 @@ const userSchema = new Schema<IUser>(
       required: true,
     },
     assignedResortId: { type: Schema.Types.ObjectId, ref: 'Resort', default: null },
+    favoriteResortIds: {
+      type: [{ type: Schema.Types.ObjectId, ref: 'Resort' }],
+      default: [],
+      select: false,
+    },
     phone: { type: String, trim: true, default: '' },
     isActive: { type: Boolean, default: true },
   },

@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { filterResortsByName } from './resortSearch.js';
+import { filterResortsByName, shouldClearResortSearchOnEscape } from './resortSearch.js';
 
 const resorts = [
   { name: 'Aurelia Coral Cove' },
@@ -19,5 +19,19 @@ describe('filterResortsByName', () => {
 
   it('returns an empty list when no resort name matches', () => {
     assert.deepEqual(filterResortsByName(resorts, 'Mountain View'), []);
+  });
+});
+
+describe('shouldClearResortSearchOnEscape', () => {
+  it('clears a populated resort search on Escape', () => {
+    assert.equal(shouldClearResortSearchOnEscape('Escape', 'Aurelia'), true);
+  });
+
+  it('leaves an empty search unchanged', () => {
+    assert.equal(shouldClearResortSearchOnEscape('Escape', ''), false);
+  });
+
+  it('does not clear the search for other keys', () => {
+    assert.equal(shouldClearResortSearchOnEscape('/', 'Aurelia'), false);
   });
 });

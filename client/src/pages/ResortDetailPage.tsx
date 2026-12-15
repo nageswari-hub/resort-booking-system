@@ -1,14 +1,33 @@
 import { useEffect, useState } from 'react';
-import { useParams, useSearchParams } from 'react-router-dom';
-import { BedDouble, CalendarDays, CheckCircle2, MapPin, Maximize2, Sparkles, Star, Users } from 'lucide-react';
+import { Link, useParams, useSearchParams } from 'react-router-dom';
+import {
+  BedDouble,
+  CalendarDays,
+  CheckCircle2,
+  Heart,
+  MapPin,
+  Maximize2,
+  Sparkles,
+  Star,
+  Users,
+} from 'lucide-react';
+import { ComparisonDialog } from '../components/ComparisonDialog';
 import { apiRequest } from '../lib/api';
 import { formatCurrencyExact, toDateInputValue } from '../lib/format';
+import {
+  formatComparisonValue,
+  MAX_COMPARISON_ITEMS,
+  toggleComparisonSelection,
+} from '../lib/resortComparison.js';
 import { Resort, RoomType } from '../types';
+import type { ComparisonOption } from '../components/ComparisonDialog';
 import { BookingModal } from '../components/BookingModal';
+import { useAuth } from '../context/AuthContext';
 
 export function ResortDetailPage() {
   const { slug } = useParams();
   const [searchParams, setSearchParams] = useSearchParams();
+  const { user } = useAuth();
 
   const [checkIn, setCheckIn] = useState(searchParams.get('checkIn') || toDateInputValue(3));
   const [checkOut, setCheckOut] = useState(searchParams.get('checkOut') || toDateInputValue(7));
@@ -19,6 +38,12 @@ export function ResortDetailPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [selectedRoomType, setSelectedRoomType] = useState<RoomType | null>(null);
+  const [isFavorite, setIsFavorite] = useState(false);
+  const [favoriteLoading, setFavoriteLoading] = useState(false);
+  const [favoriteError, setFavoriteError] = useState('');
+  const [selectedRoomTypeIds, setSelectedRoomTypeIds] = useState<string[]>([]);
+  const [isRoomComparisonOpen, setIsRoomComparisonOpen] = useState(false);
+  const [roomComparisonError, setRoomComparisonError] = useState('');
 
   const fetchDetail = async (ci: string, co: string, g: number) => {
     if (!slug) return;
@@ -38,8 +63,109 @@ export function ResortDetailPage() {
   };
 
   useEffect(() => {
+    setSelectedRoomTypeIds([]);
+    setIsRoomComparisonOpen(false);
+    setRoomComparisonError('');
     fetchDetail(checkIn, checkOut, guests);
   }, [slug]);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!resort || user?.role !== 'guest') {
+      setIsFavorite(false);
+      setFavoriteError('');
+      setFavoriteLoading(false);
+      return;
+    }
+
+    setFavoriteLoading(true);
+    apiRequest<{ favorites: Resort[] }>('/guest/favorites')
+      .then(({ favorites }) => {
+        if (!cancelled) setIsFavorite(favorites.some((favorite) => favorite._id === resort._id));
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setFavoriteError(err instanceof Error ? err.message : 'Could not load favorite status.');
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setFavoriteLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [resort?._id, user?.id, user?.role]);
+
+  const handleToggleFavorite = async () => {
+    if (!resort || user?.role !== 'guest') return;
+
+    setFavoriteLoading(true);
+    setFavoriteError('');
+    try {
+      const { favorites } = await apiRequest<{ favorites: Resort[] }>(
+        `/guest/favorites/${resort._id}`,
+        { method: isFavorite ? 'DELETE' : 'PUT' }
+      );
+      setIsFavorite(favorites.some((favorite) => favorite._id === resort._id));
+    } catch (err) {
+      setFavoriteError(err instanceof Error ? err.message : 'Could not update favorite resort.');
+    } finally {
+      setFavoriteLoading(false);
+    }
+  };
+
+  const handleToggleRoomComparison = (roomTypeId: string) => {
+    const alreadySelected = selectedRoomTypeIds.includes(roomTypeId);
+    if (!alreadySelected && selectedRoomTypeIds.length >= MAX_COMPARISON_ITEMS) {
+      setRoomComparisonError(`Compare up to ${MAX_COMPARISON_ITEMS} room types at a time.`);
+      return;
+    }
+
+    setRoomComparisonError('');
+    setSelectedRoomTypeIds((current) => toggleComparisonSelection(current, roomTypeId));
+  };
+
+  const selectedRoomTypes = selectedRoomTypeIds
+    .map((id) => roomTypes.find((roomType) => roomType._id === id))
+    .filter((roomType): roomType is RoomType => Boolean(roomType));
+  const roomComparisonOptions: ComparisonOption[] = selectedRoomTypes.map((roomType) => ({
+    id: roomType._id,
+    name: roomType.name,
+    rows: [
+      { label: 'Category', value: formatComparisonValue(roomType.category) },
+      { label: 'Description', value: formatComparisonValue(roomType.description) },
+      {
+        label: 'Base price / night',
+        value:
+          roomType.basePrice > 0
+            ? formatCurrencyExact(roomType.basePrice)
+            : formatComparisonValue(null),
+      },
+      { label: 'Maximum guests', value: formatComparisonValue(roomType.maxGuests) },
+      {
+        label: 'Room size',
+        value:
+          roomType.sizeSqFt > 0
+            ? `${formatComparisonValue(roomType.sizeSqFt)} sq ft`
+            : formatComparisonValue(null),
+      },
+      { label: 'Bed configuration', value: formatComparisonValue(roomType.bedConfig) },
+      {
+        label: 'Amenities',
+        value: roomType.amenities?.length
+          ? formatComparisonValue(roomType.amenities.join(', '))
+          : formatComparisonValue(null),
+      },
+      {
+        label: 'Available units for selected dates',
+        value:
+          roomType.availableCount === null || roomType.availableCount === undefined
+            ? formatComparisonValue(null)
+            : `${roomType.availableCount}`,
+      },
+    ],
+  }));
 
   const handleCheckAvailability = (e: React.FormEvent) => {
     e.preventDefault();
@@ -70,6 +196,28 @@ export function ResortDetailPage() {
         <div className="relative h-72 sm:h-96">
           <img src={resort.heroImage} alt={resort.name} className="h-full w-full object-cover" />
           <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-black/20 to-transparent" />
+          {user?.role === 'guest' ? (
+            <button
+              type="button"
+              onClick={handleToggleFavorite}
+              disabled={favoriteLoading}
+              aria-pressed={isFavorite}
+              className="absolute right-5 top-5 inline-flex items-center gap-2 rounded-full bg-white px-4 py-2 text-sm font-semibold text-[#0F2926] shadow-md disabled:opacity-60"
+            >
+              <Heart
+                className={`h-4 w-4 ${isFavorite ? 'fill-rose-600 text-rose-600' : ''}`}
+                aria-hidden="true"
+              />
+              {favoriteLoading ? 'Saving...' : isFavorite ? 'Saved' : 'Save resort'}
+            </button>
+          ) : !user ? (
+            <Link
+              to="/auth"
+              className="absolute right-5 top-5 inline-flex items-center gap-2 rounded-full bg-white px-4 py-2 text-sm font-semibold text-[#0F2926] shadow-md"
+            >
+              Sign in to save
+            </Link>
+          ) : null}
           <div className="absolute bottom-6 left-6 right-6 text-white">
             <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-widest text-[#E5C697]">
               <MapPin className="h-3.5 w-3.5" />
@@ -87,6 +235,14 @@ export function ResortDetailPage() {
             </p>
           </div>
         </div>
+        {favoriteError && (
+          <p
+            role="alert"
+            className="border-t border-rose-200 bg-rose-50 px-6 py-3 text-sm text-rose-700"
+          >
+            {favoriteError}
+          </p>
+        )}
 
         <div className="flex flex-wrap items-center gap-2 border-t border-stone-200 bg-[#FAF8F5] px-6 py-4">
           {resort.amenities.map((a) => (
@@ -165,9 +321,44 @@ export function ResortDetailPage() {
 
       {/* Suites & Villas List */}
       <div className="mt-8 space-y-6">
-        <h2 className="font-serif-display text-2xl font-bold text-[#0F2926]">
-          Available Suites, Villas & Residences
-        </h2>
+        <div className="flex flex-wrap items-end justify-between gap-3">
+          <div>
+            <h2 className="font-serif-display text-2xl font-bold text-[#0F2926]">
+              Available Suites, Villas & Residences
+            </h2>
+            <p className="mt-1 text-xs text-stone-600">
+              Select up to {MAX_COMPARISON_ITEMS} room types to compare.
+              {selectedRoomTypeIds.length > 0 && ` ${selectedRoomTypeIds.length} selected.`}
+            </p>
+            {roomComparisonError && (
+              <p role="alert" className="mt-1 text-xs text-rose-700">
+                {roomComparisonError}
+              </p>
+            )}
+          </div>
+          <div className="flex gap-2">
+            {selectedRoomTypeIds.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedRoomTypeIds([]);
+                  setRoomComparisonError('');
+                }}
+                className="rounded-full border border-stone-300 px-4 py-2 text-xs font-semibold text-stone-700 hover:bg-stone-100"
+              >
+                Clear
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setIsRoomComparisonOpen(true)}
+              disabled={selectedRoomTypes.length < 2}
+              className="rounded-full bg-[#0F2926] px-4 py-2 text-xs font-semibold text-white hover:bg-[#173D38] disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              Compare rooms
+            </button>
+          </div>
+        </div>
 
         {roomTypes.map((rt) => {
           const available = rt.availableCount ?? 0;
@@ -189,18 +380,32 @@ export function ResortDetailPage() {
               <div className="flex flex-col justify-between p-6 md:col-span-8">
                 <div>
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="rounded-full bg-[#FAF8F5] px-3 py-1 text-xs font-semibold uppercase tracking-wider text-[#9E7840]">
-                      {rt.category}
-                    </span>
-                    <span
-                      className={`rounded-full px-3 py-1 text-xs font-semibold ${
-                        available > 0
-                          ? 'bg-emerald-50 text-emerald-800'
-                          : 'bg-rose-50 text-rose-700'
-                      }`}
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="rounded-full bg-[#FAF8F5] px-3 py-1 text-xs font-semibold uppercase tracking-wider text-[#9E7840]">
+                        {rt.category}
+                      </span>
+                      <span
+                        className={`rounded-full px-3 py-1 text-xs font-semibold ${
+                          available > 0
+                            ? 'bg-emerald-50 text-emerald-800'
+                            : 'bg-rose-50 text-rose-700'
+                        }`}
+                      >
+                        {available > 0 ? `${available} unit(s) available` : 'Sold out for dates'}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleToggleRoomComparison(rt._id)}
+                      disabled={
+                        !selectedRoomTypeIds.includes(rt._id) &&
+                        selectedRoomTypeIds.length >= MAX_COMPARISON_ITEMS
+                      }
+                      aria-pressed={selectedRoomTypeIds.includes(rt._id)}
+                      className="rounded-full border border-[#0F2926] px-3 py-1.5 text-xs font-semibold text-[#0F2926] hover:bg-[#FAF8F5] disabled:cursor-not-allowed disabled:opacity-50"
                     >
-                      {available > 0 ? `${available} unit(s) available` : 'Sold out for dates'}
-                    </span>
+                      {selectedRoomTypeIds.includes(rt._id) ? 'Remove from comparison' : 'Compare room'}
+                    </button>
                   </div>
 
                   <h3 className="mt-2 font-serif-display text-2xl font-bold text-[#0F2926]">
@@ -275,6 +480,13 @@ export function ResortDetailPage() {
           checkOut={checkOut}
           guestsCount={guests}
           onClose={() => setSelectedRoomType(null)}
+        />
+      )}
+      {isRoomComparisonOpen && selectedRoomTypes.length >= 2 && (
+        <ComparisonDialog
+          title={`Compare room types at ${resort.name}`}
+          options={roomComparisonOptions}
+          onClose={() => setIsRoomComparisonOpen(false)}
         />
       )}
     </div>
