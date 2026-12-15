@@ -26,9 +26,9 @@ const VALID_ROOM_TRANSITIONS: Record<HousekeepingStatus, HousekeepingStatus[]> =
 const updateRoomStatusSchema = z.object({
   housekeepingStatus: z.enum(['available', 'occupied', 'dirty', 'cleaning', 'maintenance']).optional(),
   notes: z.string().max(300).optional(),
-}).refine((data) => data.housekeepingStatus !== undefined || data.notes !== undefined, {
+}).strict().refine((data) => data.housekeepingStatus !== undefined || data.notes !== undefined, {
   message: 'Either housekeepingStatus or notes must be provided',
-});
+}).or(z.object({ assignedTo: z.string().regex(/^[a-f0-9]{24}$/i) }).strict());
 
 const updateTicketSchema = z.object({
   status: z.enum(['open', 'in_progress', 'resolved']).optional(),
@@ -161,6 +161,7 @@ router.get(
         .limit(200)
         .lean(),
       Room.find({ ...resortFilter, isActive: true })
+        .select('+assignedTo')
         .populate<{ roomTypeId: { _id: string; name: string; maxGuests: number } | null }>(
           'roomTypeId', 'name category basePrice maxGuests'
         )
@@ -177,7 +178,7 @@ router.get(
         .limit(60)
         .lean(),
       User.find({ ...staffResortFilter, role: 'staff', isActive: true })
-        .select('fullName email')
+        .select('fullName email assignedResortId')
         .sort({ fullName: 1 })
         .lean(),
     ]);
@@ -417,7 +418,7 @@ router.post(
     booking.checkedInAt = new Date();
     await booking.save();
 
-    await Room.findByIdAndUpdate(booking.roomId, { housekeepingStatus: 'occupied' });
+    await Room.findByIdAndUpdate(booking.roomId, { housekeepingStatus: 'occupied', assignedTo: null });
 
     await recordAudit({
       req,
@@ -464,7 +465,7 @@ router.post(
     booking.checkedOutAt = new Date();
     await booking.save();
 
-    await Room.findByIdAndUpdate(booking.roomId, { housekeepingStatus: 'dirty' });
+    await Room.findByIdAndUpdate(booking.roomId, { housekeepingStatus: 'dirty', assignedTo: null });
 
     await recordAudit({
       req,
@@ -490,17 +491,43 @@ router.patch(
   '/rooms/:id/status',
   validateBody(updateRoomStatusSchema),
   asyncHandler(async (req, res) => {
-    const { housekeepingStatus, notes } = req.body;
+    const { housekeepingStatus, notes, assignedTo } = req.body;
 
     // Fetch current room to validate transition and resort scope
-    const currentRoom = await Room.findById(req.params.id).populate('resortId', '_id name');
+    const currentRoom = await Room.findById(req.params.id).select('+assignedTo');
     if (!currentRoom) throw new AppError(404, 'Room not found.');
 
     // Enforce resort scope for non-admin users
     const userResortId = req.user?.assignedResortId;
-    const roomResortId = currentRoom.resortId?._id?.toString() || currentRoom.resortId?.toString();
-    if (req.user?.role !== 'admin' && userResortId && roomResortId !== userResortId) {
+    const roomResortId = currentRoom.resortId.toString();
+    if (req.user?.role !== 'admin' && (!userResortId || roomResortId !== userResortId)) {
       throw new AppError(403, 'Cannot modify rooms outside your assigned resort.');
+    }
+
+    if (assignedTo) {
+      if (!currentRoom.isActive || !(currentRoom.housekeepingStatus === 'dirty' ||
+          (currentRoom.housekeepingStatus === 'cleaning' && currentRoom.assignedTo))) {
+        throw new AppError(409, 'Select a dirty room or an assigned cleaning task.');
+      }
+      const staff = await User.findOne({ _id: assignedTo, role: 'staff', isActive: true }).select('fullName assignedResortId');
+      if (!staff) throw new AppError(400, 'Select an active staff member.');
+      if (staff.assignedResortId?.toString() !== roomResortId) {
+        throw new AppError(403, 'Cleaning staff must belong to the room’s resort.');
+      }
+      if (currentRoom.assignedTo?.equals(staff._id)) throw new AppError(409, 'This task is already assigned to that staff member.');
+
+      // A single assignee on the room keeps reassignment atomic.
+      const room = await Room.findOneAndUpdate({
+        _id: currentRoom._id, resortId: roomResortId, isActive: true,
+        housekeepingStatus: currentRoom.housekeepingStatus, assignedTo: currentRoom.assignedTo ?? null,
+      }, { $set: { assignedTo: staff._id } }, { new: true }).select('+assignedTo');
+      if (!room) throw new AppError(409, 'The cleaning task changed. Refresh and try again.');
+      await recordAudit({
+        req, action: currentRoom.assignedTo ? 'CLEANING_REASSIGNED' : 'CLEANING_ASSIGNED',
+        entityType: 'Room', entityId: room.id, details: `Room ${room.roomNumber} assigned to ${staff.fullName}`,
+      });
+      res.json({ room });
+      return;
     }
 
     // Validate status transition if housekeepingStatus is being changed
@@ -524,6 +551,7 @@ router.patch(
 
     const updateData: Record<string, unknown> = {};
     if (housekeepingStatus !== undefined) updateData.housekeepingStatus = housekeepingStatus;
+    if (housekeepingStatus && housekeepingStatus !== 'cleaning') updateData.assignedTo = null;
     if (typeof notes === 'string') updateData.notes = notes;
 
     const room = await Room.findByIdAndUpdate(

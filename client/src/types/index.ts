@@ -112,6 +112,7 @@ export interface Booking {
 }
 
 export interface RoomUnit {
+  assignedTo?: string | null;
   _id: string;
   isActive?: boolean;
   resortId: string | { _id: string; name: string };

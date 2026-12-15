@@ -1925,6 +1925,41 @@ describe('Resort Booking Platform API', () => {
       ]);
     });
 
+    const changeRoom = (id: string, body: Record<string, string>, token = staffToken) =>
+      request(app).patch(`/api/staff/rooms/${id}/status`).set('Authorization', `Bearer ${token}`).send(body);
+
+    it('keeps one active cleaning assignment, supports reassignment and clears it on completion', async () => {
+      const overview = () => request(app).get('/api/staff/overview').set('Authorization', `Bearer ${staffToken}`).expect(200);
+      const { staffUsers, rooms } = (await overview()).body;
+      const id = rooms.find((r: { roomNumber: string }) => r.roomNumber === '202')._id;
+      const assign = () => changeRoom(id, { assignedTo: staffUsers[0]._id });
+      const attempts = await Promise.all([assign(), assign()]);
+      expect(attempts.map(r => r.status).sort()).toEqual([200, 409]);
+      expect((await overview()).body.rooms).toContainEqual(expect.objectContaining({
+        _id: id, assignedTo: staffUsers[0]._id, housekeepingStatus: 'dirty',
+      }));
+      await changeRoom(id, { housekeepingStatus: 'cleaning' }).expect(200);
+      const reassigned = await changeRoom(id, { assignedTo: staffUsers[1]._id }).expect(200);
+      expect(reassigned.body.room).toMatchObject({ assignedTo: staffUsers[1]._id, housekeepingStatus: 'cleaning' });
+      await changeRoom(id, { housekeepingStatus: 'available' }).expect(200);
+      expect((await Room.findById(id).select('+assignedTo'))?.assignedTo).toBeNull();
+      await assign().expect(409);
+    });
+
+    it('rejects guest actions, non-staff assignees and cross-resort cleaning assignments', async () => {
+      const room = await Room.findOne({ roomNumber: '202' }).orFail();
+      const outside = await Room.findOne({ roomNumber: '402' }).orFail();
+      const User = mongoose.model('User');
+      const guest = await User.findOne({ role: 'guest' }).orFail();
+      const staff = await User.findOne({ email: 'staff@aurelia.com' }).orFail();
+      await changeRoom(room.id, { assignedTo: staff.id }, guestToken).expect(403);
+      await changeRoom(room.id, { assignedTo: guest.id }).expect(400);
+      await changeRoom(outside.id, { assignedTo: staff.id }).expect(403);
+      await Room.updateOne({ _id: outside.id }, { housekeepingStatus: 'dirty' });
+      await changeRoom(outside.id, { assignedTo: staff.id }, adminToken).expect(403);
+      expect(await Room.countDocuments({ assignedTo: { $ne: null } })).toBe(0);
+    });
+
     it('updates room housekeeping status with valid transition', async () => {
       const overview = await request(app)
         .get('/api/staff/overview')
