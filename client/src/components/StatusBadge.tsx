@@ -1,4 +1,6 @@
 const STATUS_STYLES: Record<string, string> = {
+  pending: 'bg-amber-50 text-amber-800 border-amber-200',
+  fulfilled: 'bg-emerald-50 text-emerald-800 border-emerald-200',
   confirmed: 'bg-sky-50 text-sky-800 border-sky-200',
   checked_in: 'bg-emerald-50 text-emerald-800 border-emerald-200',
   checked_out: 'bg-stone-100 text-stone-700 border-stone-200',

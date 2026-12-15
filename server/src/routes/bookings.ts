@@ -98,7 +98,10 @@ router.patch(
         guestId: req.user!.userId,
         status: { $in: ['confirmed', 'checked_in'] },
       },
-      { $set: { specialRequests: req.body.specialRequests } },
+      { $set: {
+        specialRequests: req.body.specialRequests,
+        ...(booking.specialRequests !== req.body.specialRequests && { specialRequestsFulfilled: false }),
+      } },
       { new: true, runValidators: true }
     );
     if (!updatedBooking) {
