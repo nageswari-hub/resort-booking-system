@@ -60,6 +60,11 @@ router.get(
     // Room filters
     const roomStatusFilter = (req.query.roomStatus as string) || '';
     const roomFloorFilter = (req.query.roomFloor as string) || '';
+    const roomType = String(req.query.roomType || '');
+    const roomGuests = String(req.query.roomGuests || '');
+    if (roomGuests && (!Number.isSafeInteger(Number(roomGuests)) || Number(roomGuests) < 1)) {
+      throw new AppError(400, 'Guest count must be a positive integer.');
+    }
 
     // Build booking query (without search - we'll filter search in memory after populate)
     const bookingQuery: Record<string, unknown> = { ...resortFilter };
@@ -136,7 +141,9 @@ router.get(
         .limit(200)
         .lean(),
       Room.find({ ...resortFilter, isActive: true })
-        .populate('roomTypeId', 'name category basePrice')
+        .populate<{ roomTypeId: { _id: string; name: string; maxGuests: number } | null }>(
+          'roomTypeId', 'name category basePrice maxGuests'
+        )
         .populate('resortId', 'name')
         .sort({ roomNumber: 1 })
         .lean(),
@@ -166,16 +173,22 @@ router.get(
       percentage: rooms.length ? Math.round(100 * counts.occupied / rooms.length) : 0,
     };
 
-    let filteredRooms = rooms;
-    if (Object.keys(counts).includes(roomStatusFilter)) {
-      filteredRooms = rooms.filter((r: Record<string, unknown>) => r.housekeepingStatus === roomStatusFilter);
-    }
-    if (roomFloorFilter) {
-      const floorNum = parseInt(roomFloorFilter, 10);
-      if (!isNaN(floorNum)) {
-        filteredRooms = filteredRooms.filter((r: Record<string, unknown>) => r.floor === floorNum);
+    const types = new Map<string, string>();
+    const floors = new Set<number>();
+    let maxGuests = 0;
+    const status = Object.keys(counts).includes(roomStatusFilter) ? roomStatusFilter : '';
+    const filteredRooms = rooms.filter(room => {
+      const type = room.roomTypeId;
+      floors.add(room.floor);
+      if (type) {
+        types.set(String(type._id), type.name);
+        maxGuests = Math.max(maxGuests, type.maxGuests);
       }
-    }
+      return (!status || room.housekeepingStatus === status)
+        && (!roomFloorFilter || room.floor === Number(roomFloorFilter))
+        && (!roomType || String(type?._id) === roomType)
+        && (!roomGuests || (type?.maxGuests ?? 0) >= Number(roomGuests));
+    });
 
     // Apply search filter in memory (booking code OR guest name)
     let filteredBookings = bookings;
@@ -203,6 +216,11 @@ router.get(
       resorts,
       bookings: filteredBookings,
       rooms: filteredRooms,
+      roomOptions: {
+        types: Array.from(types, ([id, name]) => ({ id, name })),
+        floors: [...floors].sort((a, b) => a - b),
+        maxGuests,
+      },
       occupancy,
       tickets,
       staffUsers,
@@ -215,6 +233,8 @@ router.get(
         ticketStatus: ticketStatusFilter,
         roomStatus: roomStatusFilter,
         roomFloor: roomFloorFilter,
+        roomType,
+        roomGuests,
       },
     });
   })
