@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import mongoose from 'mongoose';
 import fs from 'fs/promises';
 import path from 'path';
 import crypto from 'crypto';
@@ -690,6 +691,130 @@ router.patch(
     rule.active = !rule.active;
     await rule.save();
     res.json({ pricingRule: rule });
+  })
+);
+
+router.get(
+  '/room-type-performance',
+  asyncHandler(async (req, res) => {
+    const requestedResortId = req.query.resortId as string | undefined;
+    if (
+      req.user?.role !== 'admin' &&
+      requestedResortId &&
+      req.user?.assignedResortId &&
+      requestedResortId !== req.user.assignedResortId
+    ) {
+      throw new AppError(403, 'You can only view room-type performance for your assigned resort');
+    }
+    const resortId = getScopedResortId(req, requestedResortId);
+
+    const todayStr = new Date().toISOString().slice(0, 10);
+    const defaultStart = new Date();
+    defaultStart.setUTCDate(defaultStart.getUTCDate() - 29);
+    const startStr = (req.query.startDate as string | undefined) || defaultStart.toISOString().slice(0, 10);
+    const endStr = (req.query.endDate as string | undefined) || todayStr;
+
+    const windowStart = new Date(`${startStr}T00:00:00.000Z`);
+    const windowEndInclusive = new Date(`${endStr}T00:00:00.000Z`);
+    if (Number.isNaN(windowStart.getTime()) || Number.isNaN(windowEndInclusive.getTime())) {
+      throw new AppError(400, 'Invalid date format. Use YYYY-MM-DD.');
+    }
+    if (windowStart > windowEndInclusive) {
+      throw new AppError(400, 'startDate must be before or equal to endDate.');
+    }
+
+    const diffDays = Math.round((windowEndInclusive.getTime() - windowStart.getTime()) / 86400000) + 1;
+    if (diffDays > 366) {
+      throw new AppError(400, 'Date range cannot exceed 366 days.');
+    }
+
+    const windowEndExclusive = new Date(windowEndInclusive);
+    windowEndExclusive.setUTCDate(windowEndExclusive.getUTCDate() + 1);
+
+    const resortFilter: Record<string, unknown> = {};
+    if (resortId && mongoose.Types.ObjectId.isValid(resortId)) {
+      resortFilter.resortId = new mongoose.Types.ObjectId(resortId);
+    }
+
+    const [roomTypes, roomAgg, bookingAgg] = await Promise.all([
+      RoomType.find(resortFilter).sort({ basePrice: 1 }).lean(),
+      Room.aggregate([
+        { $match: { ...resortFilter, isActive: { $ne: false } } },
+        { $group: { _id: '$roomTypeId', activeRooms: { $sum: 1 } } },
+      ]),
+      Booking.aggregate([
+        {
+          $match: {
+            ...resortFilter,
+            status: { $ne: 'cancelled' },
+            checkIn: { $gte: windowStart, $lt: windowEndExclusive },
+          },
+        },
+        {
+          $group: {
+            _id: '$roomTypeId',
+            totalRevenue: { $sum: '$pricingBreakdown.totalAmount' },
+            roomRevenue: { $sum: '$pricingBreakdown.roomSubtotal' },
+            nightsSold: { $sum: '$nights' },
+            bookingsCount: { $sum: 1 },
+          },
+        },
+      ]),
+    ]);
+
+    const roomCountMap = new Map<string, number>(
+      roomAgg.map((r) => [String(r._id), r.activeRooms as number])
+    );
+    const bookingMap = new Map(
+      bookingAgg.map((b) => [
+        String(b._id),
+        {
+          totalRevenue: (b.totalRevenue as number) || 0,
+          roomRevenue: (b.roomRevenue as number) || 0,
+          nightsSold: (b.nightsSold as number) || 0,
+          bookingsCount: (b.bookingsCount as number) || 0,
+        },
+      ])
+    );
+
+    const performance = roomTypes.map((rt) => {
+      const rtId = rt._id.toString();
+      const activeRooms = roomCountMap.get(rtId) ?? 0;
+      const stats = bookingMap.get(rtId) ?? {
+        totalRevenue: 0,
+        roomRevenue: 0,
+        nightsSold: 0,
+        bookingsCount: 0,
+      };
+      const availableRoomNights = activeRooms * diffDays;
+      const occupancyPercentage =
+        availableRoomNights > 0
+          ? Math.min(100, Math.round((stats.nightsSold / availableRoomNights) * 1000) / 10)
+          : 0;
+      const adr =
+        stats.nightsSold > 0
+          ? Math.round((stats.roomRevenue / stats.nightsSold) * 100) / 100
+          : 0;
+
+      return {
+        roomTypeId: rtId,
+        name: rt.name,
+        category: rt.category,
+        activeRooms,
+        nightsSold: stats.nightsSold,
+        bookingsCount: stats.bookingsCount,
+        occupancyPercentage,
+        adr,
+        totalRevenue: Math.round(stats.totalRevenue * 100) / 100,
+      };
+    });
+
+    res.json({
+      startDate: startStr,
+      endDate: endStr,
+      windowDays: diffDays,
+      roomTypes: performance,
+    });
   })
 );
 

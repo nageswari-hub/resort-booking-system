@@ -117,7 +117,6 @@ export interface RoomUnit {
   roomNumber: string;
   floor: number;
   housekeepingStatus: 'available' | 'occupied' | 'dirty' | 'cleaning' | 'maintenance';
-  isActive?: boolean;
   notes?: string;
 }
 
