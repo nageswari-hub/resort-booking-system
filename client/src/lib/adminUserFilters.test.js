@@ -1,26 +1,25 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { filterAdminUsers } from './adminUserFilters.js';
+import { buildAdminUserQuery } from './adminUserFilters.js';
 
-const users = [
-  { fullName: 'Avery Stone', email: 'avery@example.com', role: 'guest', isActive: true },
-  { fullName: 'Morgan Lee', email: 'morgan@example.com', role: 'manager', isActive: false },
-  { fullName: 'Jordan Kim', email: 'jordan@example.com', role: 'staff', isActive: true },
-];
-
-describe('filterAdminUsers', () => {
-  it('searches by name or email without case sensitivity', () => {
-    assert.deepEqual(filterAdminUsers(users, { search: 'AVERY' }), [users[0]]);
-    assert.deepEqual(filterAdminUsers(users, { search: 'MORGAN@EXAMPLE' }), [users[1]]);
+describe('buildAdminUserQuery', () => {
+  it('preserves search and filters when requesting another page', () => {
+    const params = new URLSearchParams(buildAdminUserQuery({
+      page: 3,
+      pageSize: 10,
+      search: '  Avery Stone  ',
+      role: 'manager',
+      status: 'suspended',
+    }));
+    assert.equal(params.get('page'), '3');
+    assert.equal(params.get('pageSize'), '10');
+    assert.equal(params.get('search'), 'Avery Stone');
+    assert.equal(params.get('role'), 'manager');
+    assert.equal(params.get('status'), 'suspended');
   });
 
-  it('combines role and account status filters', () => {
-    assert.deepEqual(filterAdminUsers(users, { role: 'manager', status: 'suspended' }), [users[1]]);
-    assert.deepEqual(filterAdminUsers(users, { status: 'active' }), [users[0], users[2]]);
-  });
-
-  it('returns no users for unmatched filters and all users for cleared filters', () => {
-    assert.deepEqual(filterAdminUsers(users, { search: 'missing' }), []);
-    assert.deepEqual(filterAdminUsers(users), users);
+  it('omits cleared filters', () => {
+    const params = new URLSearchParams(buildAdminUserQuery({ page: 1 }));
+    assert.deepEqual([...params.entries()], [['page', '1'], ['pageSize', '10']]);
   });
 });

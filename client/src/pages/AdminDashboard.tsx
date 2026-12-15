@@ -22,7 +22,7 @@ import { apiRequest } from '../lib/api';
 import { filterResortsByName } from '../lib/resortSearch.js';
 import { copyTextToClipboard } from '../lib/clipboard.js';
 import { getAdminOverviewStats, getAdminSection } from '../lib/adminOverview.js';
-import { adminUserRoles, filterAdminUsers } from '../lib/adminUserFilters.js';
+import { adminUserRoles, buildAdminUserQuery } from '../lib/adminUserFilters.js';
 import { formatCurrencyExact, formatDateShort } from '../lib/format';
 import { AuditLogItem, Resort, UserRole } from '../types';
 
@@ -59,6 +59,11 @@ interface AdminOverviewResponse {
   };
 }
 
+interface AdminUsersResponse {
+  users: AdminOverviewResponse['users'];
+  pagination: { page: number; pageSize: number; totalUsers: number; totalPages: number };
+}
+
 export function AdminDashboard() {
   const routeLocation = useLocation();
   const section = getAdminSection(routeLocation.pathname);
@@ -70,6 +75,11 @@ export function AdminDashboard() {
   const [userSearch, setUserSearch] = useState('');
   const [userRoleFilter, setUserRoleFilter] = useState<UserRole | 'all'>('all');
   const [userStatusFilter, setUserStatusFilter] = useState<'all' | 'active' | 'suspended'>('all');
+  const [userPage, setUserPage] = useState(1);
+  const [userPageData, setUserPageData] = useState<AdminUsersResponse | null>(null);
+  const [userPageLoading, setUserPageLoading] = useState(false);
+  const [userPageError, setUserPageError] = useState('');
+  const [userPageRetry, setUserPageRetry] = useState(0);
 
   const [auditCopyFeedback, setAuditCopyFeedback] = useState<{
     eventId: string;
@@ -114,6 +124,34 @@ export function AdminDashboard() {
   useEffect(() => {
     loadOverview().catch(() => undefined);
   }, []);
+
+  useEffect(() => {
+    if (section !== 'users') return;
+    let cancelled = false;
+    const query = buildAdminUserQuery({
+      page: userPage,
+      pageSize: 10,
+      search: userSearch,
+      role: userRoleFilter,
+      status: userStatusFilter,
+    });
+    setUserPageLoading(true);
+    setUserPageError('');
+    apiRequest<AdminUsersResponse>(`/admin/users?${query}`)
+      .then((response) => {
+        if (!cancelled) setUserPageData(response);
+      })
+      .catch((error) => {
+        if (!cancelled) {
+          setUserPageData(null);
+          setUserPageError(error instanceof Error ? error.message : 'Unable to load users.');
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setUserPageLoading(false);
+      });
+    return () => { cancelled = true; };
+  }, [section, userPage, userSearch, userRoleFilter, userStatusFilter, userPageRetry]);
 
   const handleCreateResort = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -168,6 +206,7 @@ export function AdminDashboard() {
       body: JSON.stringify({ role, assignedResortId }),
     });
     await loadOverview();
+    setUserPageRetry((retry) => retry + 1);
   };
 
   const filteredResorts = data
@@ -175,13 +214,7 @@ export function AdminDashboard() {
     : [];
 
   const overviewStats = data ? getAdminOverviewStats(data) : null;
-  const filteredUsers = data
-    ? filterAdminUsers(data.users, {
-        search: userSearch,
-        role: userRoleFilter,
-        status: userStatusFilter,
-      })
-    : [];
+  const users = userPageData?.users || [];
   const sectionDetails: Record<string, { title: string; subtitle: string }> = {
     overview: { title: 'Platform overview', subtitle: 'A live snapshot of users, resort approvals, bookings, and platform activity.' },
     analytics: { title: 'Analytics & trends', subtitle: 'Daily booking, registration, and resort creation trends from platform records.' },
@@ -432,7 +465,10 @@ export function AdminDashboard() {
                   <input
                     type="search"
                     value={userSearch}
-                    onChange={(event) => setUserSearch(event.target.value)}
+                    onChange={(event) => {
+                      setUserSearch(event.target.value);
+                      setUserPage(1);
+                    }}
                     placeholder="Search name or email"
                     aria-label="Search users by name or email"
                     className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5 text-sm"
@@ -440,7 +476,10 @@ export function AdminDashboard() {
                   <select
                     aria-label="Filter users by role"
                     value={userRoleFilter}
-                    onChange={(event) => setUserRoleFilter(event.target.value as UserRole | 'all')}
+                    onChange={(event) => {
+                      setUserRoleFilter(event.target.value as UserRole | 'all');
+                      setUserPage(1);
+                    }}
                     className="rounded-xl border border-stone-300 bg-white px-3 py-2.5 text-sm"
                   >
                     <option value="all">All roles</option>
@@ -451,7 +490,10 @@ export function AdminDashboard() {
                   <select
                     aria-label="Filter users by account status"
                     value={userStatusFilter}
-                    onChange={(event) => setUserStatusFilter(event.target.value as typeof userStatusFilter)}
+                    onChange={(event) => {
+                      setUserStatusFilter(event.target.value as typeof userStatusFilter);
+                      setUserPage(1);
+                    }}
                     className="rounded-xl border border-stone-300 bg-white px-3 py-2.5 text-sm"
                   >
                     <option value="all">All statuses</option>
@@ -465,6 +507,7 @@ export function AdminDashboard() {
                       setUserSearch('');
                       setUserRoleFilter('all');
                       setUserStatusFilter('all');
+                      setUserPage(1);
                     }}
                     className="rounded-xl border border-stone-300 px-4 py-2.5 text-sm font-semibold text-stone-700 hover:bg-stone-50 disabled:cursor-not-allowed disabled:opacity-50"
                   >
@@ -473,9 +516,16 @@ export function AdminDashboard() {
                 </div>
 
                 <div className="overflow-x-auto rounded-3xl border border-stone-200 bg-white shadow-xs">
-                  {filteredUsers.length === 0 ? (
+                  {userPageLoading ? (
+                    <p role="status" className="px-5 py-12 text-center text-sm text-stone-500">Loading users…</p>
+                  ) : userPageError ? (
+                    <div role="alert" className="px-5 py-10 text-center text-sm text-red-800">
+                      <p>{userPageError}</p>
+                      <button type="button" onClick={() => setUserPageRetry((retry) => retry + 1)} className="mt-3 rounded-lg border border-stone-300 px-3 py-1.5 font-semibold">Try again</button>
+                    </div>
+                  ) : users.length === 0 ? (
                     <p role="status" className="px-5 py-12 text-center text-sm text-stone-500">
-                      {data.users.length === 0
+                      {userPageData?.pagination.totalUsers === 0
                         ? 'No user accounts are available.'
                         : 'No users match these filters. Try adjusting or clearing them.'}
                     </p>
@@ -491,7 +541,7 @@ export function AdminDashboard() {
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-stone-100">
-                        {filteredUsers.map((u) => (
+                        {users.map((u) => (
                           <tr key={u._id}>
                             <td className="px-5 py-3.5 font-semibold text-[#0F2926]">{u.fullName}</td>
                             <td className="px-5 py-3.5 text-xs text-stone-600">{u.email}</td>
@@ -525,6 +575,23 @@ export function AdminDashboard() {
                     </table>
                   )}
                 </div>
+                {userPageData && userPageData.pagination.totalPages > 0 && (
+                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-stone-200 bg-white px-4 py-3">
+                    <button
+                      type="button"
+                      onClick={() => setUserPage((page) => Math.max(1, page - 1))}
+                      disabled={userPage <= 1 || userPageLoading}
+                      className="rounded-lg border border-stone-300 px-3 py-2 text-sm font-semibold text-stone-700 disabled:cursor-not-allowed disabled:opacity-50"
+                    >Previous</button>
+                    <span className="text-sm text-stone-600">Page {userPageData.pagination.page} of {userPageData.pagination.totalPages}</span>
+                    <button
+                      type="button"
+                      onClick={() => setUserPage((page) => page + 1)}
+                      disabled={userPage >= userPageData.pagination.totalPages || userPageLoading}
+                      className="rounded-lg border border-stone-300 px-3 py-2 text-sm font-semibold text-stone-700 disabled:cursor-not-allowed disabled:opacity-50"
+                    >Next</button>
+                  </div>
+                )}
               </div>
             )}
 
