@@ -663,6 +663,44 @@ describe('Resort Booking Platform API', () => {
       expect(await Booking.countDocuments({ specialRequestsFulfilled: true })).toBe(0);
     });
 
+    it('returns guest contacts for assigned staff in all three booking lists', async () => {
+      const { body } = await request(app).get('/api/staff/overview')
+        .set('Authorization', `Bearer ${staffToken}`).expect(200);
+      for (const list of [body.bookings, body.upcomingArrivals, body.upcomingDepartures]) {
+        expect(list.length).toBeGreaterThan(0);
+        for (const booking of list) {
+          expect(booking.guestId).toMatchObject({ email: 'guest@aurelia.com', phone: '+1 415 555 0192' });
+          expect(booking.guestId).not.toHaveProperty('passwordHash');
+        }
+      }
+      expect(body.specialRequests[0].guestId).not.toHaveProperty('phone');
+    });
+
+    it('withholds booking contacts from anonymous, guest and unassigned staff sessions', async () => {
+      const User = mongoose.model('User');
+      const staff = await User.findOne({ email: 'staff@aurelia.com' }).orFail();
+      const booking = await Booking.findOne({ bookingCode: 'AUR-77102B' }).orFail();
+      const inHouse = await Booking.findOne({ bookingCode: 'AUR-90421A' }).orFail();
+      const overview = () => request(app).get('/api/staff/overview');
+      const auth = `Bearer ${staffToken}`;
+      try {
+        await User.updateOne({ _id: staff._id }, { assignedResortId: null });
+        const responses = [
+          await overview().expect(401),
+          await overview().set('Authorization', `Bearer ${guestToken}`).expect(403),
+          await overview().query({ resortId: booking.resortId.toString() }).set('Authorization', auth).expect(403),
+          await request(app).post(`/api/staff/bookings/${booking.id}/check-in`).set('Authorization', auth).expect(403),
+          await request(app).post(`/api/staff/bookings/${inHouse.id}/check-out`).set('Authorization', auth).expect(403),
+        ];
+        for (const response of responses) {
+          expect(response.text).not.toContain('guest@aurelia.com');
+          expect(response.text).not.toContain('+1 415 555 0192');
+        }
+      } finally {
+        await User.updateOne({ _id: staff._id }, { assignedResortId: staff.assignedResortId });
+      }
+    });
+
     it('provides matching booking details in the queue and both upcoming lists', async () => {
       const { body } = await request(app).get('/api/staff/overview')
         .set('Authorization', `Bearer ${staffToken}`).expect(200);

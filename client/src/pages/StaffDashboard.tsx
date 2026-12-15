@@ -6,6 +6,8 @@ import {
   DoorOpen,
   LogIn,
   LogOut,
+  Mail,
+  Phone,
   Sparkles,
   Search,
   X,
@@ -39,7 +41,7 @@ interface StaffUser {
 }
 
 type BookingDetails = Pick<Booking, '_id' | 'bookingCode' | 'checkIn' | 'checkOut' | 'status' | 'guestsCount'> & {
-  guestId: string | { fullName: string } | null;
+  guestId: string | { fullName: string; email?: string; phone?: string } | null;
   roomId: { roomNumber: string } | null;
   roomTypeId: { name: string } | null;
 };
@@ -395,6 +397,12 @@ export function StaffDashboard() {
   };
 
   const bookings = data?.bookings || [];
+  const detailGuest = typeof details?.guestId === 'object' ? details.guestId : null;
+  const canViewContact = user?.role === 'admin' ||
+    ((user?.role === 'staff' || user?.role === 'manager') &&
+      user.assignedResortId && user.assignedResortId === data?.activeResortId);
+  const phone = canViewContact && detailGuest?.phone?.trim();
+  const email = canViewContact && detailGuest?.email?.trim();
   const rooms = data?.rooms || [];
   const tickets = data?.tickets || [];
 
@@ -819,7 +827,7 @@ export function StaffDashboard() {
                       </td>
                       <td className="px-5 py-4">
                         <p className="font-semibold text-[#0F2926]">{guest?.fullName || 'Guest'}</p>
-                        <p className="text-xs text-stone-500">{guest?.email}</p>
+                        {canViewContact && guest?.email && <p className="text-xs text-stone-500">{guest.email}</p>}
                       </td>
                       <td className="px-5 py-4">
                         <p className="font-medium text-stone-800">Unit {b.roomId?.roomNumber}</p>
@@ -1002,8 +1010,28 @@ export function StaffDashboard() {
           </button>
         </div>
         {details && (
-          <dl className="mt-4 grid grid-cols-[auto_1fr] gap-3 text-sm text-stone-500 [&>dd]:text-right [&>dd]:font-semibold [&>dd]:text-[#0F2926]">
-            <dt>Guest</dt><dd>{typeof details.guestId === 'object' && details.guestId?.fullName || 'Guest'}</dd>
+          <dl className="mt-4 grid grid-cols-[auto_minmax(0,1fr)] gap-3 text-sm text-stone-500 [&>dd]:text-right [&>dd]:font-semibold [&>dd]:text-[#0F2926]">
+            <dt>Guest</dt><dd>{detailGuest?.fullName || 'Guest'}</dd>
+            {phone && /\d/.test(phone) && (
+              <>
+                <dt>Phone</dt>
+                <dd>
+                  <a href={`tel:${phone.replace(/[^+\d]/g, '')}`} className="inline-flex items-center gap-2 text-emerald-800 hover:underline">
+                    <Phone className="h-4 w-4 shrink-0" /> Call {phone}
+                  </a>
+                </dd>
+              </>
+            )}
+            {email && (
+              <>
+                <dt>Email</dt>
+                <dd>
+                  <a href={`mailto:${encodeURIComponent(email).replace('%40', '@')}`} className="inline-flex max-w-full items-center gap-2 text-emerald-800 hover:underline">
+                    <Mail className="h-4 w-4 shrink-0" /><span className="break-all">{email}</span>
+                  </a>
+                </dd>
+              </>
+            )}
             <dt>Booking code</dt><dd className="font-mono">{details.bookingCode}</dd>
             <dt>Room</dt><dd>{details.roomId?.roomNumber || 'Unassigned'}</dd>
             <dt>Room type</dt><dd>{details.roomTypeId?.name || 'Unavailable'}</dd>
