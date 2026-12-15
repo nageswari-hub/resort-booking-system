@@ -156,6 +156,108 @@ router.get(
   })
 );
 
+router.get(
+  '/availability-heatmap',
+  asyncHandler(async (req, res) => {
+    const requestedResortId = req.query.resortId as string | undefined;
+    if (
+      req.user?.role !== 'admin' &&
+      requestedResortId &&
+      req.user?.assignedResortId &&
+      requestedResortId !== req.user.assignedResortId
+    ) {
+      throw new AppError(403, 'You can only view availability for your assigned resort');
+    }
+    const resortId = getScopedResortId(req, requestedResortId);
+    if (!resortId) {
+      return res.json({ startDate: '', days: 14, dates: [], categories: [] });
+    }
+
+    const daysParam = Number(req.query.days ?? 14);
+    if (!Number.isInteger(daysParam) || daysParam < 1 || daysParam > 31) {
+      throw new AppError(400, 'days must be an integer between 1 and 31');
+    }
+
+    const startStr = (req.query.startDate as string | undefined) || new Date().toISOString().slice(0, 10);
+    const windowStart = new Date(`${startStr}T00:00:00.000Z`);
+    if (Number.isNaN(windowStart.getTime())) {
+      throw new AppError(400, 'Invalid startDate format. Use YYYY-MM-DD.');
+    }
+
+    const windowEnd = new Date(windowStart);
+    windowEnd.setUTCDate(windowEnd.getUTCDate() + daysParam);
+
+    const [roomTypes, rooms, bookings] = await Promise.all([
+      RoomType.find({ resortId }).sort({ basePrice: 1 }).lean(),
+      Room.find({ resortId }).select('roomTypeId isActive housekeepingStatus').lean(),
+      Booking.find({
+        resortId,
+        status: { $in: ['pending', 'confirmed', 'checked_in'] },
+        checkIn: { $lt: windowEnd },
+        checkOut: { $gt: windowStart },
+      })
+        .select('roomTypeId checkIn checkOut')
+        .lean(),
+    ]);
+
+    const dates: string[] = [];
+    for (let i = 0; i < daysParam; i++) {
+      const d = new Date(windowStart);
+      d.setUTCDate(d.getUTCDate() + i);
+      dates.push(d.toISOString().slice(0, 10));
+    }
+
+    const categories = roomTypes.map((rt) => {
+      const rtId = rt._id.toString();
+      const rtRooms = rooms.filter((r) => r.roomTypeId.toString() === rtId);
+      const totalRooms = rtRooms.length;
+      const outOfServiceRooms = rtRooms.filter(
+        (r) => r.isActive === false || r.housekeepingStatus === 'maintenance'
+      ).length;
+      const sellableRooms = Math.max(0, totalRooms - outOfServiceRooms);
+      const rtBookings = bookings.filter((b) => b.roomTypeId.toString() === rtId);
+
+      const daily = dates.map((dateStr) => {
+        const dayStart = new Date(`${dateStr}T00:00:00.000Z`);
+        const dayEnd = new Date(dayStart);
+        dayEnd.setUTCDate(dayEnd.getUTCDate() + 1);
+
+        const bookedRooms = rtBookings.filter(
+          (b) => new Date(b.checkIn) < dayEnd && new Date(b.checkOut) > dayStart
+        ).length;
+        const availableRooms = Math.max(0, sellableRooms - bookedRooms);
+        const availabilityPercentage =
+          sellableRooms > 0 ? Math.round((availableRooms / sellableRooms) * 100) : 0;
+
+        return {
+          date: dateStr,
+          totalRooms,
+          sellableRooms,
+          bookedRooms,
+          outOfServiceRooms,
+          availableRooms,
+          availabilityPercentage,
+        };
+      });
+
+      return {
+        roomTypeId: rtId,
+        name: rt.name,
+        category: rt.category,
+        basePrice: rt.basePrice,
+        daily,
+      };
+    });
+
+    res.json({
+      startDate: startStr,
+      days: daysParam,
+      dates,
+      categories,
+    });
+  })
+);
+
 router.post(
   '/room-types',
   validateBody(createRoomTypeSchema),
