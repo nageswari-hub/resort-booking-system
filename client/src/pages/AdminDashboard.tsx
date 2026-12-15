@@ -425,6 +425,7 @@ export function AdminDashboard() {
                     <input
                       type="search"
                       value={resortSearch}
+                      maxLength={100}
                       onChange={(event) => setResortSearch(event.target.value)}
                       onKeyDown={(event) => {
                         if (shouldClearResortSearchOnEscape(event.key, resortSearch)) {
