@@ -372,6 +372,27 @@ export function StaffDashboard() {
   const hasActiveRoomFilters = filters.roomStatus || filters.roomFloor || filters.roomType || filters.roomGuests;
 
   const operationsDay = now.toISOString().slice(0, 10);
+  const [exportDate, setExportDate] = useState<string>();
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState('');
+  async function downloadOperations() {
+    const date = exportDate ?? operationsDay;
+    setExporting(true);
+    setExportError('');
+    try {
+      const params = new URLSearchParams({ date, resortId: selectedResortId });
+      const csv = await apiRequest<Blob>(`/staff/daily-operations.csv?${params}`);
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(csv);
+      link.download = `daily-operations-${date}.csv`;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    } catch {
+      setExportError('Could not download the report. Please try again.');
+    } finally {
+      setExporting(false);
+    }
+  }
   const ticketFilters = useRef<HTMLDivElement>(null);
   const overdueTickets = overdueItems(data?.ticketDeadlines ?? [], now);
   const ticketDelays = new Map(overdueTickets.map(ticket => [ticket._id, ticket.duration]));
@@ -587,7 +608,21 @@ export function StaffDashboard() {
           </ul>
         </section>
       )}
-      <h2 className="text-lg font-semibold text-[#0F2926]">Today’s operations (UTC)</h2>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h2 className="text-lg font-semibold text-[#0F2926]">Today’s operations (UTC)</h2>
+        <form className="flex flex-wrap items-center gap-2 text-sm" onSubmit={event => {
+          event.preventDefault();
+          void downloadOperations();
+        }}>
+          <label>Export date (UTC)
+            <input className="ml-2 rounded-lg border p-2" type="date" required max={operationsDay}
+              value={exportDate ?? operationsDay} onChange={event => setExportDate(event.target.value)} />
+          </label>
+          <button className="rounded-lg bg-[#0F2926] px-4 py-2 font-semibold text-white disabled:opacity-50"
+            disabled={exporting || !selectedResortId}>{exporting ? 'Downloading…' : 'Download CSV'}</button>
+          {exportError && <span role="alert" className="text-red-700">{exportError}</span>}
+        </form>
+      </div>
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <KpiCard
           label="Expected Arrivals"

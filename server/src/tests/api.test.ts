@@ -700,6 +700,38 @@ describe('Resort Booking Platform API', () => {
       ]);
     });
 
+    describe('Daily operations CSV', () => {
+      const url = '/api/staff/daily-operations.csv';
+      const date = '2020-04-01';
+      it('exports only safe daily totals and counts a stay through midnight', async () => {
+        const stay = await Booking.findOne({ bookingCode: 'AUR-90421A' }).orFail();
+        const start = new Date(date);
+        const end = new Date('2020-04-02');
+        await Booking.updateOne({ _id: stay._id }, {
+          checkIn: start, checkedInAt: start, checkOut: end, checkedOutAt: end, status: 'checked_out',
+        });
+        await Booking.updateMany({ resortId: { $ne: stay.resortId } }, { checkIn: start });
+        const total = await Room.countDocuments({ resortId: stay.resortId, isActive: true });
+        const response = await request(app).get(url).query({ date })
+          .set('Authorization', `Bearer ${staffToken}`).expect(200);
+        expect(response.headers['content-disposition']).toContain('daily-operations-2020-04-01.csv');
+        expect(response.text.trim().split('\r\n')).toEqual([
+          'Date (UTC),Arrivals,Departures,Check-ins,Checkouts,Active rooms,Occupied rooms,Occupancy (%),Tickets created,Open,In progress,Resolved',
+          `${date},1,0,1,0,${total},1,${Math.round(100 / total)},0,0,0,0`,
+        ]);
+      });
+
+      it('denies guests, missing authentication, other resorts and formula input', async () => {
+        const other = await Resort.findOne({ slug: 'alpenhaus-solitude-sanctuary' }).orFail();
+        await request(app).get(url).query({ date }).expect(401);
+        await request(app).get(url).query({ date }).set('Authorization', `Bearer ${guestToken}`).expect(403);
+        await request(app).get(url).query({ date, resortId: other.id })
+          .set('Authorization', `Bearer ${staffToken}`).expect(403);
+        await request(app).get(url).query({ date: '=SUM(1,2)' })
+          .set('Authorization', `Bearer ${staffToken}`).expect(400);
+      });
+    });
+
     const requestLate = (id: string, requestedCheckoutTime = '15:30') =>
       request(app).patch(`/api/bookings/${id}`).set('Authorization', `Bearer ${guestToken}`)
         .send({ requestedCheckoutTime });
