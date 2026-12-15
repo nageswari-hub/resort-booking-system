@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { filterResortsByName } from './resortSearch.js';
+import { filterResortsByName, getResortSearchResultLabel } from './resortSearch.js';
 
 const resorts = [
   { name: 'Aurelia Coral Cove' },
@@ -19,5 +19,16 @@ describe('filterResortsByName', () => {
 
   it('returns an empty list when no resort name matches', () => {
     assert.deepEqual(filterResortsByName(resorts, 'Mountain View'), []);
+  });
+});
+
+describe('getResortSearchResultLabel', () => {
+  it('shows the matching resort count with singular and plural wording', () => {
+    assert.equal(getResortSearchResultLabel(1), '1 resort found');
+    assert.equal(getResortSearchResultLabel(4), '4 resorts found');
+  });
+
+  it('shows the empty result message for zero matches', () => {
+    assert.equal(getResortSearchResultLabel(0), 'No resorts found');
   });
 });

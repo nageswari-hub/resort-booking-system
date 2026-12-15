@@ -5,3 +5,8 @@ export function filterResortsByName(resorts, query) {
     resort.name.toLocaleLowerCase().includes(normalizedQuery)
   );
 }
+
+export function getResortSearchResultLabel(count) {
+  if (count <= 0) return 'No resorts found';
+  return `${count} ${count === 1 ? 'resort' : 'resorts'} found`;
+}

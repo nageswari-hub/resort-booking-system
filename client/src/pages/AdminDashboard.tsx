@@ -19,7 +19,7 @@ import { AdminLayout } from '../components/AdminLayout';
 import { KpiCard } from '../components/KpiCard';
 import { StatusBadge } from '../components/StatusBadge';
 import { apiRequest } from '../lib/api';
-import { filterResortsByName } from '../lib/resortSearch.js';
+import { filterResortsByName, getResortSearchResultLabel } from '../lib/resortSearch.js';
 import { getAdminResortStatusSummary } from '../lib/adminResortStatusSummary.js';
 import { getResortProfileCompleteness } from '../lib/resortProfileCompleteness.js';
 import { copyTextToClipboard } from '../lib/clipboard.js';
@@ -418,18 +418,23 @@ export function AdminDashboard() {
                       <p className="text-[11px] text-stone-500 sm:text-xs">Inactive</p>
                     </div>
                   </div>
-                  <input
-                    type="search"
-                    value={resortSearch}
-                    onChange={(event) => setResortSearch(event.target.value)}
-                    placeholder="Search resorts by name"
-                    aria-label="Search resorts by name"
-                    className="w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2.5 text-sm"
-                  />
+                  <div>
+                    <input
+                      type="search"
+                      value={resortSearch}
+                      onChange={(event) => setResortSearch(event.target.value)}
+                      placeholder="Search resorts by name"
+                      aria-label="Search resorts by name"
+                      className="w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2.5 text-sm"
+                    />
+                    <p role="status" aria-live="polite" className="mt-1.5 text-xs text-stone-500">
+                      {getResortSearchResultLabel(filteredResorts.length)}
+                    </p>
+                  </div>
 
                   {filteredResorts.length === 0 ? (
                     <p className="rounded-2xl border border-stone-200 bg-white px-5 py-8 text-center text-sm text-stone-500">
-                      No resorts match “{resortSearch}”.
+                      Try another search term.
                     </p>
                   ) : (
                     filteredResorts.map((r) => {
