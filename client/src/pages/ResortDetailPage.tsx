@@ -1,14 +1,26 @@
 import { useEffect, useState } from 'react';
-import { useParams, useSearchParams } from 'react-router-dom';
-import { BedDouble, CalendarDays, CheckCircle2, MapPin, Maximize2, Sparkles, Star, Users } from 'lucide-react';
+import { Link, useParams, useSearchParams } from 'react-router-dom';
+import {
+  BedDouble,
+  CalendarDays,
+  CheckCircle2,
+  Heart,
+  MapPin,
+  Maximize2,
+  Sparkles,
+  Star,
+  Users,
+} from 'lucide-react';
 import { apiRequest } from '../lib/api';
 import { formatCurrencyExact, toDateInputValue } from '../lib/format';
 import { Resort, RoomType } from '../types';
 import { BookingModal } from '../components/BookingModal';
+import { useAuth } from '../context/AuthContext';
 
 export function ResortDetailPage() {
   const { slug } = useParams();
   const [searchParams, setSearchParams] = useSearchParams();
+  const { user } = useAuth();
 
   const [checkIn, setCheckIn] = useState(searchParams.get('checkIn') || toDateInputValue(3));
   const [checkOut, setCheckOut] = useState(searchParams.get('checkOut') || toDateInputValue(7));
@@ -19,6 +31,9 @@ export function ResortDetailPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [selectedRoomType, setSelectedRoomType] = useState<RoomType | null>(null);
+  const [isFavorite, setIsFavorite] = useState(false);
+  const [favoriteLoading, setFavoriteLoading] = useState(false);
+  const [favoriteError, setFavoriteError] = useState('');
 
   const fetchDetail = async (ci: string, co: string, g: number) => {
     if (!slug) return;
@@ -40,6 +55,52 @@ export function ResortDetailPage() {
   useEffect(() => {
     fetchDetail(checkIn, checkOut, guests);
   }, [slug]);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!resort || user?.role !== 'guest') {
+      setIsFavorite(false);
+      setFavoriteError('');
+      setFavoriteLoading(false);
+      return;
+    }
+
+    setFavoriteLoading(true);
+    apiRequest<{ favorites: Resort[] }>('/guest/favorites')
+      .then(({ favorites }) => {
+        if (!cancelled) setIsFavorite(favorites.some((favorite) => favorite._id === resort._id));
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setFavoriteError(err instanceof Error ? err.message : 'Could not load favorite status.');
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setFavoriteLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [resort?._id, user?.id, user?.role]);
+
+  const handleToggleFavorite = async () => {
+    if (!resort || user?.role !== 'guest') return;
+
+    setFavoriteLoading(true);
+    setFavoriteError('');
+    try {
+      const { favorites } = await apiRequest<{ favorites: Resort[] }>(
+        `/guest/favorites/${resort._id}`,
+        { method: isFavorite ? 'DELETE' : 'PUT' }
+      );
+      setIsFavorite(favorites.some((favorite) => favorite._id === resort._id));
+    } catch (err) {
+      setFavoriteError(err instanceof Error ? err.message : 'Could not update favorite resort.');
+    } finally {
+      setFavoriteLoading(false);
+    }
+  };
 
   const handleCheckAvailability = (e: React.FormEvent) => {
     e.preventDefault();
@@ -70,6 +131,28 @@ export function ResortDetailPage() {
         <div className="relative h-72 sm:h-96">
           <img src={resort.heroImage} alt={resort.name} className="h-full w-full object-cover" />
           <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-black/20 to-transparent" />
+          {user?.role === 'guest' ? (
+            <button
+              type="button"
+              onClick={handleToggleFavorite}
+              disabled={favoriteLoading}
+              aria-pressed={isFavorite}
+              className="absolute right-5 top-5 inline-flex items-center gap-2 rounded-full bg-white px-4 py-2 text-sm font-semibold text-[#0F2926] shadow-md disabled:opacity-60"
+            >
+              <Heart
+                className={`h-4 w-4 ${isFavorite ? 'fill-rose-600 text-rose-600' : ''}`}
+                aria-hidden="true"
+              />
+              {favoriteLoading ? 'Saving...' : isFavorite ? 'Saved' : 'Save resort'}
+            </button>
+          ) : !user ? (
+            <Link
+              to="/auth"
+              className="absolute right-5 top-5 inline-flex items-center gap-2 rounded-full bg-white px-4 py-2 text-sm font-semibold text-[#0F2926] shadow-md"
+            >
+              Sign in to save
+            </Link>
+          ) : null}
           <div className="absolute bottom-6 left-6 right-6 text-white">
             <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-widest text-[#E5C697]">
               <MapPin className="h-3.5 w-3.5" />
@@ -87,6 +170,14 @@ export function ResortDetailPage() {
             </p>
           </div>
         </div>
+        {favoriteError && (
+          <p
+            role="alert"
+            className="border-t border-rose-200 bg-rose-50 px-6 py-3 text-sm text-rose-700"
+          >
+            {favoriteError}
+          </p>
+        )}
 
         <div className="flex flex-wrap items-center gap-2 border-t border-stone-200 bg-[#FAF8F5] px-6 py-4">
           {resort.amenities.map((a) => (
