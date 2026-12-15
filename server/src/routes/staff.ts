@@ -53,6 +53,46 @@ function staffResortId(req: Request) {
   return getScopedResortId(req, requested as string | undefined);
 }
 
+router.get('/daily-operations.csv', asyncHandler(async (req, res) => {
+  const resortId = staffResortId(req);
+  if (!resortId) throw new AppError(400, 'Select a resort.');
+  const date = z.string().date().parse(req.query.date);
+  const today = new Date().toISOString().slice(0, 10);
+  if (date > today) throw new AppError(400, 'Select today or an earlier date.');
+  const start = new Date(date);
+  const end = new Date(start.getTime() + 86400000);
+  const day = { $gte: start, $lt: end };
+  const stays = { resortId, status: { $ne: 'cancelled' } };
+  const rooms = { resortId, isActive: true };
+  const tickets = { resortId, createdAt: day };
+
+  // Only current room status is stored. Reconstruct past nights from actual stays.
+  const occupiedFilter = date === today
+    ? { housekeepingStatus: 'occupied' }
+    : { _id: { $in: await Booking.distinct('roomId', {
+        ...stays, checkedInAt: { $lt: end },
+        $or: [{ checkedOutAt: { $gte: end } }, { status: 'checked_in', checkedOutAt: null }],
+      }) } };
+  const [arrivals, departures, checkIns, checkouts, total, occupied, open, pending, resolved] = await Promise.all([
+    Booking.countDocuments({ ...stays, checkIn: day }),
+    Booking.countDocuments({ ...stays, checkOut: day }),
+    Booking.countDocuments({ ...stays, checkedInAt: day }),
+    Booking.countDocuments({ ...stays, checkedOutAt: day }),
+    Room.countDocuments(rooms),
+    Room.countDocuments({ ...rooms, ...occupiedFilter }),
+    ServiceRequest.countDocuments({ ...tickets, status: 'open' }),
+    ServiceRequest.countDocuments({ ...tickets, status: 'in_progress' }),
+    ServiceRequest.countDocuments({ ...tickets, status: 'resolved' }),
+  ]);
+
+  // Restrict cells to fixed headings, a validated ISO date and numeric aggregates.
+  const header = 'Date (UTC),Arrivals,Departures,Check-ins,Checkouts,Active rooms,Occupied rooms,Occupancy (%),Tickets created,Open,In progress,Resolved';
+  const row = [date, arrivals, departures, checkIns, checkouts, total, occupied,
+    total ? Math.round(100 * occupied / total) : 0, open + pending + resolved, open, pending, resolved];
+  res.set('Cache-Control', 'no-store').attachment(`daily-operations-${date}.csv`)
+    .type('text/csv').send(`${header}\r\n${row.join(',')}\r\n`);
+}));
+
 const ticketActions = ['SERVICE_REQUEST_CREATED', 'SERVICE_TICKET_UPDATED'];
 const activityFilters = z.object({
   type: z.enum(['check-in', 'checkout', 'housekeeping', 'ticket']).optional(),
