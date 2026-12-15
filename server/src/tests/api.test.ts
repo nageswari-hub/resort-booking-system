@@ -8,6 +8,9 @@ import { Room } from '../models/Room.js';
 import { Resort } from '../models/Resort.js';
 import { RoomType } from '../models/RoomType.js';
 import { Booking } from '../models/Booking.js';
+import { ServiceRequest } from '../models/ServiceRequest.js';
+import { AuditLog } from '../models/AuditLog.js';
+import { env } from '../config/env.js';
 
 let mongod: MongoMemoryServer;
 const app = createApp();
@@ -698,6 +701,89 @@ describe('Resort Booking Platform API', () => {
       ]);
     });
 
+    describe('Staff notifications', () => {
+      const read = (token: string, key: string, resortId?: string) =>
+        request(app).patch('/api/staff/notifications/read').query({ resortId })
+          .set('Authorization', `Bearer ${token}`).send({ key });
+      const overview = (token: string, resortId: string) =>
+        request(app).get('/api/staff/overview').query({ resortId, roomStatus: 'available', ticketStatus: 'resolved' })
+          .set('Authorization', `Bearer ${token}`).expect(200);
+
+      it('persists read status only for the authenticated user', async () => {
+        const booking = await Booking.findOne({ bookingCode: 'AUR-77102B' }).orFail();
+        const resort = String(booking.resortId);
+        const key = `arrival:${booking.id}:${booking.checkIn.getTime()}`;
+        await read(staffToken, key).expect(200);
+        await read(staffToken, key).expect(200);
+        for (const token of [staffToken, adminToken]) {
+          const { body } = await overview(token, resort);
+          expect(body.notifications).toContainEqual(expect.objectContaining({ key, read: token === staffToken }));
+        }
+      });
+
+      it('includes overdue stays, urgent tickets and pending rooms independently of filters', async () => {
+        const stay = await Booking.findOne({ bookingCode: 'AUR-90421A' }).orFail();
+        await stay.updateOne({ checkOut: new Date(Date.now() - 86400000) });
+        const room = await Room.findById(stay.roomId).orFail();
+        const ticket = await ServiceRequest.create({
+          resortId: stay.resortId, reportedBy: stay.guestId, title: 'Test leak', priority: 'urgent',
+        });
+        try {
+          await room.updateOne({ housekeepingStatus: 'dirty' });
+          const { body } = await overview(staffToken, String(stay.resortId));
+          for (const prefix of [`checkout:${stay.id}`, `urgent:${ticket.id}`, `cleaning:${room.id}`]) {
+            expect(body.notifications).toContainEqual(expect.objectContaining({
+              key: expect.stringContaining(prefix), read: false,
+            }));
+          }
+        } finally {
+          await ticket.deleteOne();
+          await room.updateOne({ housekeepingStatus: room.housekeepingStatus });
+        }
+      });
+
+      it('rejects guest access and cross-resort reads even without a resort parameter', async () => {
+        const other = await Resort.findOne({ slug: 'alpenhaus-solitude-sanctuary' }).orFail();
+        const booking = await Booking.findOne({ resortId: other._id, status: 'confirmed' }).orFail();
+        const key = `arrival:${booking.id}:${booking.checkIn.getTime()}`;
+        await read(guestToken, key).expect(403);
+        await read(staffToken, key, other.id).expect(403);
+        await read(staffToken, key).expect(404);
+      });
+    });
+
+    describe('Daily operations CSV', () => {
+      const url = '/api/staff/daily-operations.csv';
+      const date = '2020-04-01';
+      it('exports only safe daily totals and counts a stay through midnight', async () => {
+        const stay = await Booking.findOne({ bookingCode: 'AUR-90421A' }).orFail();
+        const start = new Date(date);
+        const end = new Date('2020-04-02');
+        await Booking.updateOne({ _id: stay._id }, {
+          checkIn: start, checkedInAt: start, checkOut: end, checkedOutAt: end, status: 'checked_out',
+        });
+        await Booking.updateMany({ resortId: { $ne: stay.resortId } }, { checkIn: start });
+        const total = await Room.countDocuments({ resortId: stay.resortId, isActive: true });
+        const response = await request(app).get(url).query({ date })
+          .set('Authorization', `Bearer ${staffToken}`).expect(200);
+        expect(response.headers['content-disposition']).toContain('daily-operations-2020-04-01.csv');
+        expect(response.text.trim().split('\r\n')).toEqual([
+          'Date (UTC),Arrivals,Departures,Check-ins,Checkouts,Active rooms,Occupied rooms,Occupancy (%),Tickets created,Open,In progress,Resolved',
+          `${date},1,0,1,0,${total},1,${Math.round(100 / total)},0,0,0,0`,
+        ]);
+      });
+
+      it('denies guests, missing authentication, other resorts and formula input', async () => {
+        const other = await Resort.findOne({ slug: 'alpenhaus-solitude-sanctuary' }).orFail();
+        await request(app).get(url).query({ date }).expect(401);
+        await request(app).get(url).query({ date }).set('Authorization', `Bearer ${guestToken}`).expect(403);
+        await request(app).get(url).query({ date, resortId: other.id })
+          .set('Authorization', `Bearer ${staffToken}`).expect(403);
+        await request(app).get(url).query({ date: '=SUM(1,2)' })
+          .set('Authorization', `Bearer ${staffToken}`).expect(400);
+      });
+    });
+
     const requestLate = (id: string, requestedCheckoutTime = '15:30') =>
       request(app).patch(`/api/bookings/${id}`).set('Authorization', `Bearer ${guestToken}`)
         .send({ requestedCheckoutTime });
@@ -1324,6 +1410,164 @@ describe('Resort Booking Platform API', () => {
     );
   });
 
+  describe('Admin resort onboarding checklist', () => {
+    const makeManager = async () => {
+      const { User } = await import('../models/User.js');
+      return User.create({
+        fullName: 'Checklist Resort Manager',
+        email: `checklist-manager-${Date.now()}-${Math.random()}@example.com`,
+        passwordHash: 'test-only-hash',
+        role: 'manager',
+        isActive: true,
+        assignedResortId: null,
+      });
+    };
+
+    const makeDraft = async () => {
+      const response = await request(app)
+        .post('/api/admin/resort-onboarding/drafts')
+        .set('Authorization', `Bearer ${adminToken}`);
+      expect(response.status).toBe(201);
+      return response.body as { draft: { resortId: string }; checklist: Array<{ id: string; status: string }> };
+    };
+
+    const fillDraft = async (resortId: string, managerId: string) => request(app)
+      .patch(`/api/admin/resort-onboarding/drafts/${resortId}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        profile: { name: 'Evidence Cove Resort', tagline: 'Quiet island stays', description: 'A considered coastal retreat with private villas and island dining.' },
+        contact: { email: 'hello@evidencecove.example', phone: '+1 555 010 2222' },
+        location: { city: 'Blue Bay', country: 'Fiji' },
+        amenities: ['Private beach', 'Spa'],
+        images: { heroImage: 'https://example.com/hero.jpg', gallery: ['https://example.com/room.jpg'] },
+        managerId,
+        operations: { checkInTime: '15:00', checkOutTime: '11:00' },
+      });
+
+    const uploadEvidence = async (resortId: string, step: string) => {
+      const pdfBytes = Buffer.from('%PDF-1.4\nverified attachment');
+      return request(app)
+        .post(`/api/admin/resort-onboarding/drafts/${resortId}/evidence/${step}`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({
+          mimeType: 'application/pdf',
+          originalName: `${step}-evidence.pdf`,
+          dataBase64: `data:application/pdf;base64,${pdfBytes.toString('base64')}`,
+        });
+    };
+
+    const cleanupDraft = async (resortId: string, managerId?: string) => {
+      const { ResortOnboardingDraft } = await import('../models/ResortOnboardingDraft.js');
+      const fs = await import('fs/promises');
+      const path = await import('path');
+      const { privateOnboardingRoot } = await import('../services/resortOnboarding.js');
+      await Promise.all([
+        ResortOnboardingDraft.deleteOne({ resortId }),
+        Resort.deleteOne({ _id: resortId }),
+        managerId ? (await import('../models/User.js')).User.deleteOne({ _id: managerId }) : Promise.resolve(),
+        fs.rm(path.resolve(privateOnboardingRoot, resortId), { recursive: true, force: true }),
+      ]);
+    };
+
+    it('creates and persists a draft checklist and audits its creation', async () => {
+      const { AuditLog } = await import('../models/AuditLog.js');
+      const draft = await makeDraft();
+      try {
+        expect(draft.checklist).toHaveLength(7);
+        expect(draft.checklist.every((step) => step.status === 'pending')).toBe(true);
+        const resumed = await request(app)
+          .get(`/api/admin/resort-onboarding/drafts/${draft.draft.resortId}`)
+          .set('Authorization', `Bearer ${adminToken}`);
+        expect(resumed.status).toBe(200);
+        expect(resumed.body.draft.resortId).toBe(draft.draft.resortId);
+        expect(await AuditLog.findOne({ action: 'RESORT_ONBOARDING_DRAFT_CREATED', entityId: draft.draft.resortId })).toBeTruthy();
+      } finally {
+        await cleanupDraft(draft.draft.resortId);
+      }
+    });
+
+    it('rejects text-only evidence, validates uploaded evidence, and audits completed steps', async () => {
+      const { AuditLog } = await import('../models/AuditLog.js');
+      const manager = await makeManager();
+      const draft = await makeDraft();
+      try {
+        const save = await fillDraft(draft.draft.resortId, manager._id.toString());
+        expect(save.status).toBe(200);
+
+        const arbitraryText = await request(app)
+          .post(`/api/admin/resort-onboarding/drafts/${draft.draft.resortId}/evidence/contact`)
+          .set('Authorization', `Bearer ${adminToken}`)
+          .send({ mimeType: 'text/plain', originalName: 'proof.txt', dataBase64: Buffer.from('verified').toString('base64') });
+        expect(arbitraryText.status).toBe(400);
+
+        for (const step of ['contact', 'location', 'manager']) {
+          const evidence = await uploadEvidence(draft.draft.resortId, step);
+          expect(evidence.status).toBe(200);
+        }
+
+        const resumed = await request(app)
+          .get(`/api/admin/resort-onboarding/drafts/${draft.draft.resortId}`)
+          .set('Authorization', `Bearer ${adminToken}`);
+        expect(resumed.body.checklist.every((step: { status: string }) => step.status === 'complete')).toBe(true);
+        expect(await AuditLog.findOne({ action: 'RESORT_ONBOARDING_STEP_COMPLETED', entityId: draft.draft.resortId })).toBeTruthy();
+      } finally {
+        await cleanupDraft(draft.draft.resortId, manager._id.toString());
+      }
+    });
+
+    it('rejects incomplete publication, audits the validation failure, and creates no resort', async () => {
+      const { AuditLog } = await import('../models/AuditLog.js');
+      const draft = await makeDraft();
+      try {
+        const response = await request(app)
+          .post(`/api/admin/resort-onboarding/drafts/${draft.draft.resortId}/publish`)
+          .set('Authorization', `Bearer ${adminToken}`);
+        expect(response.status).toBe(422);
+        expect(await Resort.findById(draft.draft.resortId)).toBeNull();
+        expect(await AuditLog.findOne({ action: 'RESORT_ONBOARDING_PUBLISH_VALIDATION_FAILED', entityId: draft.draft.resortId })).toBeTruthy();
+      } finally {
+        await cleanupDraft(draft.draft.resortId);
+      }
+    });
+
+    it('publishes a validated resort once, assigns its manager, and records the publication audit event', async () => {
+      const { AuditLog } = await import('../models/AuditLog.js');
+      const manager = await makeManager();
+      const draft = await makeDraft();
+      try {
+        expect((await fillDraft(draft.draft.resortId, manager._id.toString())).status).toBe(200);
+        for (const step of ['contact', 'location', 'manager']) expect((await uploadEvidence(draft.draft.resortId, step)).status).toBe(200);
+
+        const published = await request(app)
+          .post(`/api/admin/resort-onboarding/drafts/${draft.draft.resortId}/publish`)
+          .set('Authorization', `Bearer ${adminToken}`);
+        expect(published.status).toBe(201);
+        expect(published.body.resort._id).toBe(draft.draft.resortId);
+        expect(published.body.resort.status).toBe('active');
+        expect(published.body.resort.contactEmail).toBe('hello@evidencecove.example');
+        const assignedManager = await (await import('../models/User.js')).User.findById(manager._id);
+        expect(assignedManager?.assignedResortId?.toString()).toBe(draft.draft.resortId);
+        expect(await AuditLog.findOne({ action: 'RESORT_ONBOARDING_PUBLISHED', entityId: draft.draft.resortId })).toBeTruthy();
+      } finally {
+        await cleanupDraft(draft.draft.resortId, manager._id.toString());
+      }
+    });
+
+    it('restricts drafts and publication to platform administrators', async () => {
+      const draft = await makeDraft();
+      try {
+        const managerRead = await request(app)
+          .get(`/api/admin/resort-onboarding/drafts/${draft.draft.resortId}`)
+          .set('Authorization', `Bearer ${managerToken}`);
+        expect(managerRead.status).toBe(403);
+        const unauthenticated = await request(app).post(`/api/admin/resort-onboarding/drafts/${draft.draft.resortId}/publish`);
+        expect(unauthenticated.status).toBe(401);
+      } finally {
+        await cleanupDraft(draft.draft.resortId);
+      }
+    });
+  });
+
   it('creates a room category and enforces validation, duplicates, auth, and resort ownership', async () => {
     const analyticsRes = await request(app)
       .get('/api/manager/analytics')
@@ -1586,6 +1830,96 @@ describe('Resort Booking Platform API', () => {
     });
   });
 
+  describe('Operational activity log', () => {
+    const path = '/api/staff/activity';
+    const activity = (token = staffToken) => request(app).get(path).set('Authorization', `Bearer ${token}`);
+
+    it('returns only recorded resort activity, newest first, with combined UTC date and type filters', async () => {
+      const actor = await mongoose.model('User').findOne({ email: 'staff@aurelia.com' }).orFail();
+      const scope = { resortId: actor.assignedResortId };
+      const booking = await Booking.findOne(scope).orFail();
+      const room = await Room.findOne(scope).orFail();
+      const ticket = await ServiceRequest.findOne(scope).orFail();
+      const outside = await Room.findOne({ roomNumber: '402' }).orFail();
+      const date = '2020-04-15';
+      const entry = (action: string, entityType: string, entityId: string, time: string) => ({
+        action, entityType, entityId, actorId: actor.id, actorRole: 'staff', actorEmail: actor.email,
+        createdAt: new Date(`${date}T${time}Z`), details: 'Test activity',
+      });
+      const logs = await AuditLog.insertMany([
+        entry('GUEST_CHECKED_IN', 'Booking', booking.id, '00:00:00'),
+        entry('SERVICE_TICKET_UPDATED', 'ServiceRequest', ticket.id, '12:30:00'),
+        entry('GUEST_CHECKED_OUT', 'Booking', booking.id, '23:59:59.999'),
+        entry('CLEANING_ASSIGNED', 'Room', room.id, '10:00:00'),
+        entry('ROOM_STATUS_UPDATED', 'Room', outside.id, '10:01:00'),
+        entry('ROOM_STATUS_UPDATED', 'Room', new mongoose.Types.ObjectId().toString(), '10:02:00'),
+        entry('BOOKING_CREATED', 'Booking', booking.id, '11:00:00'),
+      ]);
+      try {
+        const { body } = await activity().query({ date }).expect(200);
+        expect(body.events.map((e: { action: string }) => e.action)).toEqual([
+          'GUEST_CHECKED_OUT', 'SERVICE_TICKET_UPDATED', 'CLEANING_ASSIGNED', 'GUEST_CHECKED_IN',
+        ]);
+        expect(body.events[0]).toMatchObject({ actor: actor.fullName, createdAt: date + 'T23:59:59.999Z' });
+        const filtered = await activity().query({ date, type: 'housekeeping' }).expect(200);
+        expect(filtered.body.events).toEqual([body.events[2]]);
+        expect((await activity().query({ date: '2020-04-16' }).expect(200)).body.events).toEqual([]);
+      } finally {
+        await AuditLog.deleteMany({ _id: { $in: logs.map(log => log._id) } });
+      }
+    });
+
+    it('blocks guests, anonymous users and resort overrides and validates activity filters', async () => {
+      const other = await Resort.findOne({ slug: 'alpenhaus-solitude-sanctuary' }).orFail();
+      await request(app).get(path).expect(401);
+      await activity(guestToken).expect(403);
+      await activity().query({ resortId: other.id }).expect(403);
+      await activity().query({ date: '2026-02-30' }).expect(400);
+      await activity().query({ type: 'admin' }).expect(400);
+    });
+  });
+
+  describe('Shift handover notes', () => {
+    const path = '/api/staff/handover-notes';
+    const payload = { category: 'pending_task', note: '  Check laundry delivery  ' };
+    const post = (token = staffToken) => request(app).post(path).set('Authorization', `Bearer ${token}`);
+    const get = (token = staffToken) => request(app).get(path).set('Authorization', `Bearer ${token}`);
+
+    it('persists the authenticated author and server timestamp and returns newest first', async () => {
+      const staff = await mongoose.model('User').findOne({ email: 'staff@aurelia.com' }).orFail();
+      const first = (await post().send(payload).expect(201)).body.note;
+      expect(first).toMatchObject({
+        authorId: staff.id, authorName: staff.fullName, resortId: staff.assignedResortId.toString(),
+        note: 'Check laundry delivery', category: 'pending_task',
+      });
+      expect(Date.parse(first.createdAt)).toBeGreaterThan(0);
+      const second = (await post().send({ category: 'guest_request', note: 'Deliver extra pillows.' }).expect(201)).body.note;
+      const { body } = await get().expect(200);
+      expect(body.notes.slice(0, 2)).toEqual([
+        expect.objectContaining({ _id: second._id, category: 'guest_request' }),
+        expect.objectContaining({ _id: first._id, authorName: staff.fullName, createdAt: first.createdAt }),
+      ]);
+    });
+
+    it('isolates resort notes and rejects unauthorized reads and writes', async () => {
+      const resort = await Resort.findOne({ slug: 'alpenhaus-solitude-sanctuary' }).orFail();
+      const scope = { resortId: resort.id };
+      const other = await post(adminToken).query(scope).send({ category: 'operational_issue', note: 'Elevator inspection' }).expect(201);
+      await get().query(scope).expect(403);
+      await post().query(scope).send(payload).expect(403);
+      await get(guestToken).expect(403);
+      await post(guestToken).send(payload).expect(403);
+      await request(app).get(path).expect(401);
+      expect((await get().expect(200)).body.notes).not.toContainEqual(expect.objectContaining({ _id: other.body.note._id }));
+    });
+
+    it('rejects blank notes, invalid categories and forged authors or timestamps', async () => {
+      for (const fields of [{ note: '  ' }, { category: 'invalid' }, { authorName: 'Other' }, { createdAt: new Date() }]) {
+        await post().send({ ...payload, ...fields }).expect(400);
+      }
+    });
+  });
+
   describe('Staff Dashboard Ticket Assignment & Priority', () => {
     beforeEach(async () => {
       // Reset service requests to seed state before each test
@@ -1623,6 +1957,120 @@ describe('Resort Booking Platform API', () => {
           assignedTo: staffUser._id,
         },
       ]);
+    });
+
+    const reportIssue = (roomId: string, token = staffToken) => request(app).post('/api/staff/tickets')
+      .set('Authorization', `Bearer ${token}`).send({ roomId, description: 'Leaking sink', priority: 'high' });
+
+    it('filters overdue open and in-progress tickets by current priority and removes resolved alerts', async () => {
+      const auth = `Bearer ${staffToken}`;
+      const overdue = () => request(app).get('/api/staff/overview?ticketStatus=overdue').set('Authorization', auth).expect(200);
+      const high = await ServiceRequest.findOne({ priority: 'high' }).orFail();
+      const normal = await ServiceRequest.findOne({ priority: 'normal' }).orFail();
+      const createdAt = new Date(Date.now() - (env.ticketHours.high + 1) * 3600000);
+      await ServiceRequest.collection.updateMany({}, { $set: { createdAt } });
+      const first = (await overdue()).body;
+      expect(first.tickets.map((t: { _id: string }) => t._id)).toEqual([high.id]);
+      expect(first.ticketDeadlines).toContainEqual(expect.objectContaining({
+        _id: normal.id, assignee: expect.any(String),
+        due: new Date(createdAt.getTime() + env.ticketHours.normal * 3600000).toISOString(),
+      }));
+      await request(app).patch(`/api/staff/tickets/${normal.id}`).set('Authorization', auth).send({ priority: 'urgent' }).expect(200);
+      expect((await overdue()).body.tickets).toHaveLength(2);
+      await request(app).patch(`/api/staff/tickets/${high.id}`).set('Authorization', auth).send({ status: 'resolved' }).expect(200);
+      const final = (await overdue()).body;
+      expect(final.tickets).toEqual([expect.objectContaining({ _id: normal.id, status: 'in_progress' })]);
+      expect(final.ticketDeadlines).toEqual([expect.objectContaining({ _id: normal.id })]);
+    });
+
+    it('keeps deadline counts resort-scoped and independent of ticket list filters', async () => {
+      const other = await Room.findOne({ roomNumber: '402' }).orFail();
+      const { body: { ticket } } = await reportIssue(other.id, adminToken).expect(201);
+      await ServiceRequest.collection.updateMany({}, { $set: { createdAt: new Date(0) } });
+      const query = { ticketStatus: 'overdue', ticketPriority: 'high' };
+      const overview = () => request(app).get('/api/staff/overview').query(query);
+      await overview().set('Authorization', `Bearer ${guestToken}`).expect(403);
+      await overview().query({ resortId: other.resortId.toString() }).set('Authorization', `Bearer ${staffToken}`).expect(403);
+      const { body } = await overview().set('Authorization', `Bearer ${staffToken}`).expect(200);
+      expect(body.ticketDeadlines).toHaveLength(2);
+      expect(body.ticketDeadlines).not.toContainEqual(expect.objectContaining({ _id: ticket._id }));
+      expect(body.tickets).toEqual([expect.objectContaining({ priority: 'high' })]);
+      expect(body.tickets[0]._id).not.toBe(ticket._id);
+    });
+
+    it('orders recorded ticket events and distinguishes the actor from the assignee', async () => {
+      const auth = `Bearer ${staffToken}`;
+      const room = await Room.findOne({ roomNumber: '101' }).orFail();
+      const { body: { ticket } } = await reportIssue(room.id).expect(201);
+      const User = mongoose.model('User');
+      const actor = await User.findOne({ email: 'staff@aurelia.com' }).orFail();
+      const assignee = await User.findOne({ email: 'staff2@aurelia.com' }).orFail();
+      for (const change of [{ assignedTo: assignee.id }, { assignedTo: assignee.id }, { priority: 'urgent' }, { status: 'in_progress' }]) {
+        await request(app).patch(`/api/staff/tickets/${ticket._id}`).set('Authorization', auth).send(change).expect(200);
+      }
+      const { body } = await request(app).get('/api/staff/overview').set('Authorization', auth).expect(200);
+      const { activity } = body.tickets.find((t: { _id: string }) => t._id === ticket._id);
+      expect(activity.map((event: { description: string }) => event.description)).toEqual([
+        'Ticket created', `assignee: Unassigned -> ${assignee.fullName}`, 'priority: high -> urgent', 'status: open -> in_progress',
+      ]);
+      const times = activity.map((event: { createdAt: string }) => Date.parse(event.createdAt));
+      expect(times).toEqual([...times].sort((a, b) => a - b));
+      for (const event of activity) expect(event.actor).toBe(actor.fullName);
+    });
+
+    it('uses only the creation timestamp when a ticket has no audit trail', async () => {
+      const { body } = await request(app).get('/api/staff/overview')
+        .set('Authorization', `Bearer ${staffToken}`).expect(200);
+      const assigned = body.tickets.find((t: { assignedTo: unknown }) => t.assignedTo);
+      expect(assigned.activity).toEqual([{ description: 'Ticket created', createdAt: assigned.createdAt, actor: null }]);
+    });
+
+    it('keeps ticket history restricted to authorized resort tickets', async () => {
+      const outside = await Room.findOne({ roomNumber: '402' }).orFail();
+      const { body: { ticket } } = await reportIssue(outside.id, adminToken).expect(201);
+      const overview = () => request(app).get('/api/staff/overview');
+      await overview().set('Authorization', `Bearer ${guestToken}`).expect(403);
+      await overview().query({ resortId: outside.resortId.toString() }).set('Authorization', `Bearer ${staffToken}`).expect(403);
+      const { body } = await overview().set('Authorization', `Bearer ${staffToken}`).expect(200);
+      expect(body.tickets).not.toContainEqual(expect.objectContaining({ _id: ticket._id }));
+      expect(body.tickets.flatMap((t: { activity: unknown[] }) => t.activity)).toHaveLength(2);
+    });
+
+    it('tracks staff maintenance through service tickets without changing occupancy or notifying guests', async () => {
+      const room = await Room.findOneAndUpdate({ roomNumber: '101' }, { housekeepingStatus: 'occupied' }).orFail();
+      try {
+        const { body: { ticket } } = await reportIssue(room.id).expect(201);
+        expect(ticket).toMatchObject({
+          category: 'maintenance', roomId: room.id, resortId: room.resortId.toString(),
+          notes: 'Leaking sink', priority: 'high', status: 'open',
+        });
+        expect(ticket.guestId).toBeUndefined();
+        const auth = `Bearer ${staffToken}`;
+        await request(app).patch(`/api/staff/tickets/${ticket._id}`).set('Authorization', auth)
+          .send({ status: 'in_progress' }).expect(200);
+        const overview = await request(app).get('/api/staff/overview').set('Authorization', auth).expect(200);
+        expect(overview.body.tickets).toContainEqual(expect.objectContaining({
+          _id: ticket._id, status: 'in_progress', roomId: expect.objectContaining({ roomNumber: '101' }),
+        }));
+        expect((await Room.findById(room.id))?.housekeepingStatus).toBe('occupied');
+        const guest = await request(app).get('/api/guest-services').set('Authorization', `Bearer ${guestToken}`).expect(200);
+        expect(guest.body.requests).not.toContainEqual(expect.objectContaining({ _id: ticket._id }));
+      } finally {
+        await Room.updateOne({ _id: room.id }, { housekeepingStatus: room.housekeepingStatus });
+      }
+    });
+
+    it('rejects unauthorized and invalid room reports and cross-resort ticket updates', async () => {
+      const room = await Room.findOne({ roomNumber: '402' }).orFail();
+      await reportIssue(room.id, guestToken).expect(403);
+      await reportIssue(room.id).expect(403);
+      const { body: { ticket } } = await reportIssue(room.id, adminToken).expect(201);
+      await request(app).patch(`/api/staff/tickets/${ticket._id}`).set('Authorization', `Bearer ${staffToken}`)
+        .send({ status: 'resolved' }).expect(403);
+      for (const fields of [{ description: '   ', priority: 'low' }, { description: 'Leaking sink', priority: 'invalid' }]) {
+        await request(app).post('/api/staff/tickets').set('Authorization', `Bearer ${staffToken}`)
+          .send({ roomId: room.id, ...fields }).expect(400);
+      }
     });
 
     it('returns staffUsers list in overview for assignee dropdown', async () => {
@@ -1798,7 +2246,7 @@ describe('Resort Booking Platform API', () => {
         .set('Authorization', `Bearer ${staffToken}`);
       expect(overview.status).toBe(200);
 
-      const ticket = overview.body.tickets[0];
+      const ticket = overview.body.tickets.find((t: { assignedTo?: unknown }) => !t.assignedTo);
       expect(ticket).toBeDefined();
 
       const staffUser = overview.body.staffUsers[0];
@@ -1984,6 +2432,82 @@ describe('Resort Booking Platform API', () => {
       ]);
     });
 
+    const changeRoom = (id: string, body: Record<string, string | boolean>, token = staffToken) =>
+      request(app).patch(`/api/staff/rooms/${id}/status`).set('Authorization', `Bearer ${token}`).send(body);
+
+    const items = ['Bed preparation', 'Bathroom cleaning', 'Floor cleaning', 'Towel replacement', 'Toiletries replenishment'];
+    const finishItems = async (id: string) => {
+      for (const cleaningItem of items) await changeRoom(id, { cleaningItem, checked: true }).expect(200);
+    };
+
+    it('persists checklist changes, rejects incomplete cleaning and resets the next cycle', async () => {
+      const { id } = await Room.findOne({ roomNumber: '202' }).orFail();
+      const finish = () => changeRoom(id, { housekeepingStatus: 'available' });
+      await finish().expect(400);
+      await changeRoom(id, { housekeepingStatus: 'cleaning' }).expect(200);
+      await finishItems(id);
+      await changeRoom(id, { cleaningItem: items[0], checked: true }).expect(200);
+      await changeRoom(id, { cleaningItem: items[1], checked: false }).expect(200);
+      const { body } = await request(app).get('/api/staff/overview')
+        .set('Authorization', `Bearer ${staffToken}`).expect(200);
+      expect(body.cleaningItems).toEqual(items);
+      expect(body.rooms.find((room: { _id: string }) => room._id === id).cleaningChecklist)
+        .toEqual(items.filter(item => item !== items[1]));
+      await finish().expect(409);
+      await changeRoom(id, { cleaningItem: items[1], checked: true }).expect(200);
+      await finish().expect(200);
+      await changeRoom(id, { housekeepingStatus: 'dirty' }).expect(200);
+      await changeRoom(id, { housekeepingStatus: 'cleaning' }).expect(200);
+      await finish().expect(409);
+    });
+
+    it('limits checklist changes to active cleaning rooms and authorized resort staff', async () => {
+      const room = await Room.findOne({ roomNumber: '103' }).orFail();
+      const outside = await Room.findOne({ roomNumber: '402' }).orFail();
+      const dirty = await Room.findOne({ roomNumber: '202' }).orFail();
+      const item = { cleaningItem: items[0], checked: true };
+      await changeRoom(room.id, item, guestToken).expect(403);
+      await changeRoom(outside.id, item).expect(403);
+      await changeRoom(dirty.id, item).expect(409);
+      await changeRoom(room.id, { ...item, cleaningItem: 'Other' }).expect(400);
+      await changeRoom(room.id, { ...item, housekeepingStatus: 'available' }).expect(400);
+      await Room.updateOne({ _id: room.id }, { isActive: false });
+      await changeRoom(room.id, item).expect(409);
+    });
+
+    it('keeps one active cleaning assignment, supports reassignment and clears it on completion', async () => {
+      const overview = () => request(app).get('/api/staff/overview').set('Authorization', `Bearer ${staffToken}`).expect(200);
+      const { staffUsers, rooms } = (await overview()).body;
+      const id = rooms.find((r: { roomNumber: string }) => r.roomNumber === '202')._id;
+      const assign = () => changeRoom(id, { assignedTo: staffUsers[0]._id });
+      const attempts = await Promise.all([assign(), assign()]);
+      expect(attempts.map(r => r.status).sort()).toEqual([200, 409]);
+      expect((await overview()).body.rooms).toContainEqual(expect.objectContaining({
+        _id: id, assignedTo: staffUsers[0]._id, housekeepingStatus: 'dirty',
+      }));
+      await changeRoom(id, { housekeepingStatus: 'cleaning' }).expect(200);
+      const reassigned = await changeRoom(id, { assignedTo: staffUsers[1]._id }).expect(200);
+      expect(reassigned.body.room).toMatchObject({ assignedTo: staffUsers[1]._id, housekeepingStatus: 'cleaning' });
+      await finishItems(id);
+      await changeRoom(id, { housekeepingStatus: 'available' }).expect(200);
+      expect((await Room.findById(id).select('+assignedTo'))?.assignedTo).toBeNull();
+      await assign().expect(409);
+    });
+
+    it('rejects guest actions, non-staff assignees and cross-resort cleaning assignments', async () => {
+      const room = await Room.findOne({ roomNumber: '202' }).orFail();
+      const outside = await Room.findOne({ roomNumber: '402' }).orFail();
+      const User = mongoose.model('User');
+      const guest = await User.findOne({ role: 'guest' }).orFail();
+      const staff = await User.findOne({ email: 'staff@aurelia.com' }).orFail();
+      await changeRoom(room.id, { assignedTo: staff.id }, guestToken).expect(403);
+      await changeRoom(room.id, { assignedTo: guest.id }).expect(400);
+      await changeRoom(outside.id, { assignedTo: staff.id }).expect(403);
+      await Room.updateOne({ _id: outside.id }, { housekeepingStatus: 'dirty' });
+      await changeRoom(outside.id, { assignedTo: staff.id }, adminToken).expect(403);
+      expect(await Room.countDocuments({ assignedTo: { $ne: null } })).toBe(0);
+    });
+
     it('updates room housekeeping status with valid transition', async () => {
       const overview = await request(app)
         .get('/api/staff/overview')
@@ -2095,6 +2619,7 @@ describe('Resort Booking Platform API', () => {
       expect(cleaningRes.body.room.housekeepingStatus).toBe('cleaning');
 
       // cleaning -> available
+      await finishItems(dirtyRoom._id);
       const availableRes = await request(app)
         .patch(`/api/staff/rooms/${dirtyRoom._id}/status`)
         .set('Authorization', `Bearer ${staffToken}`)

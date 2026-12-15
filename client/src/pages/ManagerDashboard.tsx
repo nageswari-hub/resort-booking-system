@@ -18,6 +18,7 @@ import { AmenitiesSelector, getAmenityIcon } from '../components/AmenitiesSelect
 import { AccessibilityFeaturesSelector } from '../components/AccessibilityFeaturesSelector';
 import { ManagerSidebar, SidebarItem } from '../components/ManagerSidebar';
 import { AvailabilityHeatmap } from '../components/AvailabilityHeatmap';
+import { CancellationAnalytics } from '../components/CancellationAnalytics';
 import { RevenueTrends } from '../components/RevenueTrends';
 import { KpiCard } from '../components/KpiCard';
 import { StatusBadge } from '../components/StatusBadge';
@@ -1079,6 +1080,8 @@ export function ManagerDashboard() {
           </div>
 
           <AvailabilityHeatmap resortId={selectedResortId || data?.activeResortId || undefined} />
+
+          <CancellationAnalytics resortId={selectedResortId || data?.activeResortId || undefined} />
 
           <RevenueTrends resortId={selectedResortId || data?.activeResortId || undefined} />
 
