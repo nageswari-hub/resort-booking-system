@@ -1,4 +1,4 @@
-Resolved `client/package.json` (15 test files, no duplicates):
+Resolved `client/package.json` (16 test files, no duplicates):
 
 ```json
 {
@@ -8,7 +8,7 @@ Resolved `client/package.json` (15 test files, no duplicates):
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "test": "node --test src/lib/resortSearch.test.js src/lib/resortSearchShortcut.test.js src/lib/resortComparison.test.js src/lib/clipboard.test.js src/lib/adminOverview.test.js src/lib/adminUserStatus.test.js src/lib/adminUserFilters.test.js src/lib/adminBookingFilters.test.js src/lib/accountCreatedAt.test.js src/lib/adminUsersCsv.test.js src/lib/adminUserResultCount.test.js src/lib/resortProfileCompleteness.test.js src/lib/adminResortStatusSummary.test.js src/lib/adminResortSort.test.js src/lib/resortLocationLabel.test.js",
+    "test": "node --test src/lib/resortSearch.test.js src/lib/resortSearchShortcut.test.js src/lib/resortComparison.test.js src/lib/clipboard.test.js src/lib/adminOverview.test.js src/lib/adminUserStatus.test.js src/lib/adminUserFilters.test.js src/lib/adminBookingFilters.test.js src/lib/accountCreatedAt.test.js src/lib/adminUsersCsv.test.js src/lib/adminUserResultCount.test.js src/lib/resortProfileCompleteness.test.js src/lib/adminResortStatusSummary.test.js src/lib/adminResortSort.test.js src/lib/resortLocationLabel.test.js src/lib/adminResortFilters.test.js",
     "build": "tsc -b && vite build",
     "preview": "vite preview"
   },

@@ -1,4 +1,4 @@
-Resolved `AdminDashboard.tsx` (`feat/admin-resort-search-shortcut` + `main` combined, and removed the stray prose/fence lines at the top):
+Resolved `AdminDashboard.tsx` (`feat/admin-resort-status-filter` + `main` combined: search, keyboard shortcut, status filter, clear filter, name sort, status summary, and location label all preserved):
 
 ```tsx
 import { useEffect, useRef, useState } from 'react';
@@ -23,6 +23,7 @@ import { KpiCard } from '../components/KpiCard';
 import { StatusBadge } from '../components/StatusBadge';
 import { apiRequest } from '../lib/api';
 import { filterResortsByName, shouldClearResortSearchOnEscape } from '../lib/resortSearch.js';
+import { filterResortsByStatus, type AdminResortStatusFilter } from '../lib/adminResortFilters.js';
 import { shouldFocusResortSearch } from '../lib/resortSearchShortcut.js';
 import { formatResortLocation } from '../lib/resortLocationLabel.js';
 import { sortResortsByName, type ResortNameSortDirection } from '../lib/adminResortSort.js';
@@ -89,6 +90,7 @@ export function AdminDashboard() {
   const [userIdCopyFeedback, setUserIdCopyFeedback] = useState<{ userId: string; message: string; error: boolean } | null>(null);
   const [overviewError, setOverviewError] = useState('');
   const [resortSearch, setResortSearch] = useState('');
+  const [resortStatusFilter, setResortStatusFilter] = useState<AdminResortStatusFilter>('all');
   const resortSearchInputRef = useRef<HTMLInputElement>(null);
   const [resortNameSort, setResortNameSort] = useState<ResortNameSortDirection>('asc');
   const [userSearch, setUserSearch] = useState('');
@@ -295,7 +297,13 @@ export function AdminDashboard() {
   };
 
   const filteredResorts = data
-    ? sortResortsByName(filterResortsByName(data.resorts, resortSearch), resortNameSort)
+    ? sortResortsByName(
+        filterResortsByStatus(
+          filterResortsByName(data.resorts, resortSearch),
+          resortStatusFilter
+        ),
+        resortNameSort
+      )
     : [];
   const resortStatusSummary = getAdminResortStatusSummary(data?.resorts ?? []);
 
@@ -436,7 +444,7 @@ export function AdminDashboard() {
                       <p className="text-[11px] text-stone-500 sm:text-xs">Inactive</p>
                     </div>
                   </div>
-                  <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_auto]">
+                  <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_auto_auto_auto]">
                     <input
                       ref={resortSearchInputRef}
                       type="search"
@@ -454,6 +462,17 @@ export function AdminDashboard() {
                       className="w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2.5 text-sm"
                     />
                     <select
+                      value={resortStatusFilter}
+                      onChange={(event) => setResortStatusFilter(event.target.value as AdminResortStatusFilter)}
+                      aria-label="Filter resorts by status"
+                      className="rounded-xl border border-stone-300 bg-white px-3.5 py-2.5 text-sm"
+                    >
+                      <option value="all">All statuses</option>
+                      <option value="active">Active</option>
+                      <option value="inactive">Inactive</option>
+                      <option value="maintenance">Maintenance</option>
+                    </select>
+                    <select
                       value={resortNameSort}
                       onChange={(event) => setResortNameSort(event.target.value as ResortNameSortDirection)}
                       aria-label="Sort resorts by name"
@@ -462,11 +481,19 @@ export function AdminDashboard() {
                       <option value="asc">Name: A–Z</option>
                       <option value="desc">Name: Z–A</option>
                     </select>
+                    <button
+                      type="button"
+                      onClick={() => setResortStatusFilter('all')}
+                      disabled={resortStatusFilter === 'all'}
+                      className="rounded-xl border border-stone-300 px-3.5 py-2.5 text-sm font-medium text-stone-700 enabled:hover:bg-stone-50 disabled:cursor-default disabled:opacity-50"
+                    >
+                      Clear filter
+                    </button>
                   </div>
 
                   {filteredResorts.length === 0 ? (
                     <p className="rounded-2xl border border-stone-200 bg-white px-5 py-8 text-center text-sm text-stone-500">
-                      No resorts match “{resortSearch}”.
+                      No resorts match the current search and status filters.
                     </p>
                   ) : (
                     filteredResorts.map((r) => {
