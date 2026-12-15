@@ -39,7 +39,7 @@ router.get(
   '/overview',
   asyncHandler(async (req, res) => {
     const requestedResortId = req.query.resortId as string | undefined;
-    const staffScope = req.user?.role === 'staff';
+    const staffScope = req.user?.role !== 'admin';
     if (staffScope && (!req.user?.assignedResortId || (requestedResortId && requestedResortId !== req.user.assignedResortId))) {
       throw new AppError(403, 'An assigned resort is required to view its bookings.');
     }
@@ -125,12 +125,17 @@ router.get(
         .sort({ [field]: 1, bookingCode: 1 })
         .lean();
     const [upcomingArrivals, upcomingDepartures, checkIns, checkouts, pendingTickets,
-      resorts, bookings, rooms, tickets, staffUsers] = await Promise.all([
+      specialRequests, resorts, bookings, rooms, tickets, staffUsers] = await Promise.all([
       upcoming('checkIn', arrivals.status),
       upcoming('checkOut', departures.status),
       Booking.countDocuments({ ...resortFilter, checkedInAt: today }),
       Booking.countDocuments({ ...resortFilter, checkedOutAt: today }),
       ServiceRequest.countDocuments({ ...resortFilter, status: { $ne: 'resolved' } }),
+      Booking.find({ ...resortFilter, status: { $in: ['confirmed', 'checked_in'] }, specialRequests: /\S/ })
+        .select('bookingCode guestId specialRequests specialRequestsFulfilled')
+        .populate('guestId', 'fullName')
+        .sort({ specialRequestsFulfilled: 1, checkIn: 1 })
+        .lean(),
       Resort.find({ status: { $ne: 'archived' }, ...(staffScope ? { _id: resortId } : {}) }).select('name location').lean(),
       Booking.find(bookingQuery)
         .populate('guestId', 'fullName email phone')
@@ -215,6 +220,7 @@ router.get(
       operations: { expectedArrivals, expectedDepartures, checkIns, checkouts, pendingTickets },
       resorts,
       bookings: filteredBookings,
+      specialRequests,
       rooms: filteredRooms,
       roomOptions: {
         types: Array.from(types, ([id, name]) => ({ id, name })),
@@ -237,6 +243,34 @@ router.get(
         roomGuests,
       },
     });
+  })
+);
+
+router.patch(
+  '/bookings/:id/fulfill-request',
+  validateBody(z.object({ specialRequests: z.string().regex(/\S/).max(500) }).strict()),
+  asyncHandler(async (req, res) => {
+    const { role, assignedResortId } = req.user!;
+    if (role !== 'admin' && !assignedResortId) throw new AppError(403, 'No assigned resort.');
+
+    // Match the text staff reviewed so a guest edit cannot be fulfilled by mistake.
+    const booking = await Booking.findOneAndUpdate(
+      {
+        _id: req.params.id,
+        ...(role !== 'admin' && { resortId: assignedResortId }),
+        status: { $in: ['confirmed', 'checked_in'] },
+        specialRequests: req.body.specialRequests,
+        specialRequestsFulfilled: { $ne: true },
+      },
+      { $set: { specialRequestsFulfilled: true } },
+      { new: true }
+    ).select('bookingCode specialRequestsFulfilled');
+    if (!booking) throw new AppError(409, 'This request is no longer available. Refresh the dashboard.');
+    await recordAudit({
+      req, action: 'SPECIAL_REQUEST_FULFILLED', entityType: 'Booking',
+      entityId: booking._id.toString(), details: `Fulfilled request for ${booking.bookingCode}`,
+    });
+    res.json({ booking });
   })
 );
 

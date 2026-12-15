@@ -36,6 +36,7 @@ export interface IBooking extends Document {
   status: BookingStatus;
   paymentStatus: PaymentStatus;
   specialRequests?: string;
+  specialRequestsFulfilled?: boolean;
   checkedInAt?: Date | null;
   checkedOutAt?: Date | null;
   cancelledAt?: Date | null;
@@ -91,6 +92,7 @@ const bookingSchema = new Schema<IBooking>(
       default: 'paid',
     },
     specialRequests: { type: String, default: '' },
+    specialRequestsFulfilled: { type: Boolean, default: false },
     checkedInAt: { type: Date, default: null },
     checkedOutAt: { type: Date, default: null },
     cancelledAt: { type: Date, default: null },

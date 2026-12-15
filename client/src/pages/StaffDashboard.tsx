@@ -44,7 +44,16 @@ type BookingDetails = Pick<Booking, '_id' | 'bookingCode' | 'checkIn' | 'checkOu
   roomTypeId: { name: string } | null;
 };
 
+interface GuestRequest {
+  _id: string;
+  bookingCode: string;
+  guestId: { fullName: string } | null;
+  specialRequests: string;
+  specialRequestsFulfilled?: boolean;
+}
+
 interface StaffOverview {
+  specialRequests: GuestRequest[];
   upcomingArrivals: BookingDetails[];
   upcomingDepartures: BookingDetails[];
   operations: {
@@ -204,7 +213,8 @@ export function StaffDashboard() {
   }, []);
   const greeting = staffGreeting(user, data?.resorts, now);
   const [selectedResortId, setSelectedResortId] = useState<string>('');
-  const [tab, setTab] = useState<'desk' | 'rooms' | 'tickets'>('desk');
+  const [tab, setTab] = useState<'desk' | 'rooms' | 'tickets' | 'requests'>('desk');
+  const [requestError, setRequestError] = useState('');
   const [loading, setLoading] = useState(true);
   const [filters, setFilters] = useState<FilterState>({
     search: '',
@@ -333,6 +343,22 @@ export function StaffDashboard() {
       body: JSON.stringify({ notes }),
     });
     await loadOverview();
+  };
+
+  const fulfillRequest = async (request: GuestRequest) => {
+    setActionLoading(request._id);
+    setRequestError('');
+    try {
+      await apiRequest(`/staff/bookings/${request._id}/fulfill-request`, {
+        method: 'PATCH',
+        body: JSON.stringify({ specialRequests: request.specialRequests }),
+      });
+      await loadOverview();
+    } catch (error) {
+      setRequestError(error instanceof Error ? error.message : 'Unable to fulfill this request.');
+    } finally {
+      setActionLoading(null);
+    }
   };
 
   const handleTicketStatus = async (
@@ -504,6 +530,7 @@ export function StaffDashboard() {
           { id: 'desk', label: `Front Desk Queue (${bookings.length})` },
           { id: 'rooms', label: `Housekeeping Matrix (${rooms.length})` },
           { id: 'tickets', label: `Service Tickets (${tickets.length})` },
+          { id: 'requests', label: `Guest Special Requests (${data?.specialRequests.length ?? 0})` },
         ].map((item) => (
           <button
             key={item.id}
@@ -835,6 +862,35 @@ export function StaffDashboard() {
             </table>
           )}
         </div>
+      ) : tab === 'requests' ? (
+        <section aria-label="Guest special requests" className="mt-6 space-y-3">
+          {requestError && <p role="alert" className="text-sm text-rose-700">{requestError}</p>}
+          {!data?.specialRequests.length && (
+            <p className="text-sm text-stone-600">No special requests for active bookings.</p>
+          )}
+          {data?.specialRequests.map(request => (
+            <article key={request._id} className="flex flex-wrap items-center gap-4 rounded-2xl border border-stone-200 bg-white p-5 shadow-xs">
+              <div className="min-w-0 flex-1 basis-64">
+                <h3 className="font-semibold text-[#0F2926]">
+                  {request.guestId?.fullName || 'Guest'}
+                  <span className="ml-3 font-mono text-xs text-[#9E7840]">{request.bookingCode}</span>
+                </h3>
+                <p className="mt-1 whitespace-pre-wrap break-words text-sm text-stone-600">{request.specialRequests}</p>
+              </div>
+              <StatusBadge status={request.specialRequestsFulfilled ? 'fulfilled' : 'pending'} />
+              {!request.specialRequestsFulfilled && (
+                <button
+                  disabled={!!actionLoading || loading}
+                  onClick={() => fulfillRequest(request)}
+                  className="inline-flex cursor-pointer items-center gap-2 rounded-full bg-[#0F2926] px-4 py-2 text-xs font-semibold text-white disabled:opacity-50"
+                >
+                  <CheckCircle2 className="h-4 w-4" />
+                  {actionLoading === request._id ? 'Saving…' : 'Mark as fulfilled'}
+                </button>
+              )}
+            </article>
+          ))}
+        </section>
       ) : tab === 'rooms' ? (
         <div className="mt-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {!loading && !rooms.length && <p className="col-span-full text-sm text-stone-600">No rooms match these filters.</p>}

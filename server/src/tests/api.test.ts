@@ -624,6 +624,45 @@ describe('Resort Booking Platform API', () => {
       ]);
     });
 
+    it('persists fulfillment and reopens edited guest requests without fulfilling stale text', async () => {
+      const overview = () => request(app).get('/api/staff/overview?search=unrelated')
+        .set('Authorization', `Bearer ${staffToken}`).expect(200);
+      const requests = (await overview()).body.specialRequests;
+      expect(requests).toHaveLength(2);
+      const item = requests.find((r: { bookingCode: string }) => r.bookingCode === 'AUR-77102B');
+      expect(item.guestId.fullName).toBeTruthy();
+      expect(item.specialRequestsFulfilled).toBe(false);
+      const fulfill = () => request(app).patch(`/api/staff/bookings/${item._id}/fulfill-request`)
+        .set('Authorization', `Bearer ${staffToken}`).send({ specialRequests: item.specialRequests });
+      await fulfill().expect(200);
+      expect((await overview()).body.specialRequests).toContainEqual(
+        expect.objectContaining({ _id: item._id, specialRequestsFulfilled: true })
+      );
+      await fulfill().expect(409);
+      await request(app).patch(`/api/bookings/${item._id}`).set('Authorization', `Bearer ${guestToken}`)
+        .send({ specialRequests: 'Extra towels' }).expect(200);
+      await fulfill().expect(409);
+      expect(await Booking.findById(item._id)).toMatchObject({
+        specialRequests: 'Extra towels', specialRequestsFulfilled: false,
+      });
+    });
+
+    it('hides inactive, blank and outside requests and blocks unauthorized fulfillment', async () => {
+      const note = { specialRequests: 'Extra pillows' };
+      const outside = await Booking.findOneAndUpdate({ bookingCode: 'AUR-55210D' }, note).orFail();
+      await Booking.updateOne({ bookingCode: 'AUR-31984E' }, note);
+      await Booking.updateOne({ bookingCode: 'AUR-77102B' }, { specialRequests: '  ' });
+      const { body } = await request(app).get('/api/staff/overview')
+        .set('Authorization', `Bearer ${staffToken}`).expect(200);
+      expect(body.specialRequests).toEqual([expect.objectContaining({ bookingCode: 'AUR-90421A' })]);
+      await request(app).patch(`/api/staff/bookings/${outside.id}/fulfill-request`)
+        .set('Authorization', `Bearer ${staffToken}`).send(note).expect(409);
+      const own = body.specialRequests[0];
+      await request(app).patch(`/api/staff/bookings/${own._id}/fulfill-request`)
+        .set('Authorization', `Bearer ${guestToken}`).send({ specialRequests: own.specialRequests }).expect(403);
+      expect(await Booking.countDocuments({ specialRequestsFulfilled: true })).toBe(0);
+    });
+
     it('provides matching booking details in the queue and both upcoming lists', async () => {
       const { body } = await request(app).get('/api/staff/overview')
         .set('Authorization', `Bearer ${staffToken}`).expect(200);
